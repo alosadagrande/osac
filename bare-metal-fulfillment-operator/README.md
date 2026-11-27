@@ -221,7 +221,12 @@ in `spec.networkAttachments[0].subnetRef`. The AWX credential independently
 contains the corresponding NICo Tenant, VPC, and Subnet IDs.
 
 The operator selects a binding by exact tenant annotation and Subnet reference
-before a NICo create or delete launch. The selected AWX credential must inject
+before a NICo create or delete launch. A BMI whose tenant and Subnet have no
+binding fails with `ProvisionTemplateComplete=False`, reason
+`UnsupportedSubnet`, before any NICo call. Like `UnsupportedDiskImage`, that
+rejection is terminal: after the binding is added, the tenant recreates the
+BMI. A missing or invalid bindings file is a configuration error instead and
+is retried. The selected AWX credential must inject
 the matching `NICO_BMAAS_OSAC_TENANT_ID` and `NICO_BMAAS_OSAC_SUBNET_ID` along
 with NICo tenant, network, and scoped authentication values; the role validates
 both OSAC IDs again before a NICo REST call. `credentialIDs` is the complete
