@@ -451,7 +451,7 @@ func (s *PrivateBareMetalInstancesServer) pinNicoPlacementTarget(ctx context.Con
 	if err != nil {
 		return ConvertDAOErrorToGRPC(err, "list", "bare metal placement targets")
 	}
-	if result.GetTotal() > int32(len(result.GetItems())) {
+	if int(result.GetTotal()) > len(result.GetItems()) {
 		return grpcstatus.Error(grpccodes.FailedPrecondition, "too many placement targets to select safely")
 	}
 	selected, providerType, err := selectNicoPlacementTarget(result.GetItems(), candidate.GetMetadata().GetTenant(), typeID, requested)

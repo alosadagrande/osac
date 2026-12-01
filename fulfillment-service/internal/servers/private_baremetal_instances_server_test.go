@@ -3282,7 +3282,7 @@ var _ = Describe("Private bare metal instances server", func() {
 			Expect(err).ToNot(HaveOccurred())
 			legacy, err := targets.Create().SetObject(&privatev1.BareMetalPlacementTarget{
 				Metadata: &privatev1.Metadata{Tenant: testTenant, Name: "pilot-target"},
-				Spec: &privatev1.BareMetalPlacementTargetSpec{OsacTenantId: testTenant, OsacInstanceTypeId: "gb300",
+				Spec: &privatev1.BareMetalPlacementTargetSpec{OsacTenantId: testTenant, OsacInstanceTypeId: "gb300", //nolint:staticcheck // legacy target
 					SiteId: "site-a", ProviderConfigRef: "capacity-a", NetworkConfigRef: "network-a"},
 				Status: &privatev1.BareMetalPlacementTargetStatus{Ready: true, ValidatedFingerprint: "legacy"},
 			}).Do(ctx)
@@ -3290,7 +3290,7 @@ var _ = Describe("Private bare metal instances server", func() {
 			service, err := NewPrivateBareMetalPlacementTargetsServer(logger, attribution, tenancy, nil)
 			Expect(err).ToNot(HaveOccurred())
 			object := legacy.GetObject()
-			object.Spec.SetOsacInstanceTypeId("")
+			object.Spec.SetOsacInstanceTypeId("") //nolint:staticcheck // migrates the legacy target
 			mapping := &privatev1.BareMetalPlacementInstanceTypeMapping{
 				OsacInstanceTypeId: "gb300", NicoInstanceTypeId: "fce88359-c3bc-48b7-8029-b0f4466a2538",
 			}

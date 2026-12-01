@@ -69,7 +69,8 @@ func (s *PrivateBareMetalPlacementTargetsServer) Get(ctx context.Context,
 
 // Validate the approved offering-to-pool choices before they can participate in placement.
 func validatePlacementMappings(spec *privatev1.BareMetalPlacementTargetSpec) error {
-	if spec.GetOsacInstanceTypeId() != "" || len(spec.GetInstanceTypeMappings()) == 0 {
+	// The deprecated single-type field is read only to reject or migrate it.
+	if spec.GetOsacInstanceTypeId() != "" || len(spec.GetInstanceTypeMappings()) == 0 { //nolint:staticcheck
 		return status.Error(codes.InvalidArgument, "configure instance_type_mappings for this target")
 	}
 	seen := make(map[string]bool)
@@ -109,7 +110,7 @@ func (s *PrivateBareMetalPlacementTargetsServer) Update(ctx context.Context,
 				return err
 			}
 			updated := proto.Clone(current.GetSpec()).(*privatev1.BareMetalPlacementTargetSpec)
-			updated.SetOsacInstanceTypeId("")
+			updated.SetOsacInstanceTypeId("") //nolint:staticcheck // clears the deprecated field on migration
 			updated.SetInstanceTypeMappings(candidate.GetSpec().GetInstanceTypeMappings())
 			if !proto.Equal(candidate.GetSpec(), updated) {
 				return status.Error(codes.FailedPrecondition, "target tenant, site and configuration references are immutable")
