@@ -221,6 +221,20 @@ operatingSystems:`, 1)
 		Expect(provider.lastExtraVars).To(HaveKeyWithValue("nico_bmaas_instance_type_id", "chosen-pool"))
 	})
 
+	It("retries a pinned BMI without a placement binding as a configuration error", func() {
+		fresh := reconcile() // finalizer
+		fresh.Annotations["osac.openshift.io/placement-target-id"] = "site-target"
+		fresh.Annotations["osac.openshift.io/placement-nico-instance-type-id"] = "chosen-pool"
+		Expect(k8sClient.Update(ctx, fresh)).To(Succeed())
+		_, err := reconciler.Reconcile(ctx, req)
+		Expect(err).To(MatchError(ContainSubstring("pinned placement target")))
+		Expect(k8sClient.Get(ctx, req.NamespacedName, fresh)).To(Succeed())
+		condition := fresh.GetStatusCondition(v1alpha1.HostConditionProvisionTemplateComplete)
+		Expect(condition).NotTo(BeNil())
+		Expect(condition.Reason).To(Equal(v1alpha1.HostConditionReasonTemplateFailed))
+		Expect(provider.launches).To(BeZero())
+	})
+
 	It("selects the second tenant credential without changing the BMI contract", func() {
 		// Network attachments are immutable. Create a distinct BMI for the
 		// second tenant instead of changing the first tenant's allocation.

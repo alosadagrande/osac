@@ -178,6 +178,11 @@ func (r *BareMetalInstanceReconciler) withNicoCredentials(ctx context.Context, b
 		selected = binding
 	}
 	if selected == nil {
+		if bmi.Annotations["osac.openshift.io/placement-nico-instance-type-id"] != "" {
+			// Fulfillment already accepted this placement, so a missing binding
+			// is a provider configuration gap, not a tenant Subnet choice.
+			return nil, nil, fmt.Errorf("no NICo credential binding for the pinned placement target")
+		}
 		return nil, nil, errNicoSubnetUnbound
 	}
 	if targetID := bmi.Annotations["osac.openshift.io/placement-target-id"]; targetID != "" {
