@@ -246,18 +246,14 @@ func (r *BareMetalInstanceReconciler) reconcileNicoBMaaSProvisioning(
 	ipAddress, ipOK := status.ExtraVars["nicoIPAddress"].(string)
 	vpcID, _ := status.ExtraVars["nicoVpcID"].(string)
 	prefixID, _ := status.ExtraVars["nicoVpcPrefixID"].(string)
-	if !instanceOK || instanceID == "" || !machineOK || machineID == "" || !ipOK || ipAddress == "" ||
-		(bmi.Annotations["osac.openshift.io/placement-target-id"] != "" && (vpcID == "" || prefixID == "")) {
+	if !instanceOK || !machineOK || !ipOK || missingNicoCreateArtifacts(bmi, instanceID, machineID, ipAddress, vpcID, prefixID) {
 		bmi.Status.Phase = v1alpha1.BareMetalInstancePhaseFailed
 		bmi.SetStatusCondition(v1alpha1.HostConditionProvisionTemplateComplete, metav1.ConditionFalse,
 			v1alpha1.HostConditionReasonTemplateFailed,
 			"NICo job succeeded without provider IDs or assigned IP; retain BMI for recovery")
 		return ctrl.Result{}, nil
 	}
-	if bmi.Status.NicoInstanceID != "" && bmi.Status.NicoInstanceID != instanceID ||
-		bmi.Status.NicoMachineID != "" && bmi.Status.NicoMachineID != machineID ||
-		bmi.Status.NicoVpcID != "" && bmi.Status.NicoVpcID != vpcID ||
-		bmi.Status.NicoVpcPrefixID != "" && bmi.Status.NicoVpcPrefixID != prefixID {
+	if nicoCreateArtifactsDiffer(bmi, instanceID, machineID, vpcID, prefixID) {
 		return ctrl.Result{}, fmt.Errorf("NICo AAP artifacts differ from saved provider IDs")
 	}
 	if bmi.Spec.ExternalHostID != machineID || bmi.Spec.HostClass != "nico" {
@@ -292,6 +288,23 @@ func (r *BareMetalInstanceReconciler) reconcileNicoBMaaSProvisioning(
 	bmi.SetStatusCondition(v1alpha1.HostConditionPowerSynced, metav1.ConditionTrue,
 		v1alpha1.HostConditionReasonPowerOn, "NICo Instance reached Ready")
 	return ctrl.Result{}, nil
+}
+
+// missingNicoCreateArtifacts reports a successful create job that did not
+// return the provider IDs and address, or the network IDs of a pinned BMI.
+func missingNicoCreateArtifacts(bmi *v1alpha1.BareMetalInstance, instanceID, machineID, ipAddress, vpcID, prefixID string) bool {
+	if instanceID == "" || machineID == "" || ipAddress == "" {
+		return true
+	}
+	return bmi.Annotations["osac.openshift.io/placement-target-id"] != "" && (vpcID == "" || prefixID == "")
+}
+
+// nicoCreateArtifactsDiffer reports create job artifacts that contradict the
+// provider IDs already saved on the BMI.
+func nicoCreateArtifactsDiffer(bmi *v1alpha1.BareMetalInstance, instanceID, machineID, vpcID, prefixID string) bool {
+	differs := func(saved, reported string) bool { return saved != "" && saved != reported }
+	return differs(bmi.Status.NicoInstanceID, instanceID) || differs(bmi.Status.NicoMachineID, machineID) ||
+		differs(bmi.Status.NicoVpcID, vpcID) || differs(bmi.Status.NicoVpcPrefixID, prefixID)
 }
 
 // resolveNicoIDsForDelete handles a delete that has no saved provider IDs yet.
