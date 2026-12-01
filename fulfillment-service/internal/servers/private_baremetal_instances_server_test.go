@@ -3368,6 +3368,79 @@ var _ = Describe("Private bare metal instances server", func() {
 			Expect(grpcstatus.Code(err)).To(Equal(grpccodes.FailedPrecondition))
 		})
 
+		It("rejects a NICo BMI whose Subnet overlaps a Prefix realized for another Subnet", func() {
+			subnetID, sgID := createSubnet(nil, new("cudn_localnet"))
+			targetsDao, err := dao.NewGenericDAO[*privatev1.BareMetalPlacementTarget]().SetLogger(logger).SetTenancyLogic(tenancy).Build()
+			Expect(err).ToNot(HaveOccurred())
+			_, err = targetsDao.Create().SetObject(&privatev1.BareMetalPlacementTarget{
+				Metadata: &privatev1.Metadata{Tenant: testTenant, Name: "nico-gb300-overlap"},
+				Spec: &privatev1.BareMetalPlacementTargetSpec{
+					OsacTenantId: testTenant, SiteId: "site-a",
+					InstanceTypeMappings: []*privatev1.BareMetalPlacementInstanceTypeMapping{
+						{OsacInstanceTypeId: "default-type", NicoInstanceTypeId: "fce88359-c3bc-48b7-8029-b0f4466a2538"},
+					},
+					ProviderConfigRef: "nico-pool-a", NetworkConfigRef: "nico-fnn-site-a",
+				},
+				Status: &privatev1.BareMetalPlacementTargetStatus{
+					Ready: true, ValidatedFingerprint: "validated-test-fingerprint", ObservedIpBlockCidr: "10.181.0.0/16", ValidatedAt: timestamppb.Now(),
+				},
+			}).Do(ctx)
+			Expect(err).ToNot(HaveOccurred())
+			realizationsDao, err := dao.NewGenericDAO[*privatev1.NetworkRealization]().SetLogger(logger).SetTenancyLogic(tenancy).Build()
+			Expect(err).ToNot(HaveOccurred())
+			_, err = realizationsDao.Create().SetObject(&privatev1.NetworkRealization{
+				Id:       "other-vpc",
+				Metadata: &privatev1.Metadata{Tenant: testTenant, Name: "other-vpc"},
+				Spec: &privatev1.NetworkRealizationSpec{
+					OsacTenantId: testTenant, OsacVirtualNetworkId: "other-vn", SiteId: "site-a",
+					NetworkConfigRef: "nico-fnn-site-a", ProviderName: "osac-other-vn",
+				},
+			}).Do(ctx)
+			Expect(err).ToNot(HaveOccurred())
+			_, err = realizationsDao.Create().SetObject(&privatev1.NetworkRealization{
+				Metadata: &privatev1.Metadata{Tenant: testTenant, Name: "other-subnet-prefix"},
+				Spec: &privatev1.NetworkRealizationSpec{
+					OsacTenantId: testTenant, OsacVirtualNetworkId: "other-vn", OsacSubnetId: "other-subnet",
+					ParentRealizationId: "other-vpc", SiteId: "site-a", NetworkConfigRef: "nico-fnn-site-a",
+					RequestedCidr: "10.181.0.0/24", ProviderName: "osac-other-subnet",
+				},
+			}).Do(ctx)
+			Expect(err).ToNot(HaveOccurred())
+			templatesDao, err := dao.NewGenericDAO[*privatev1.BareMetalInstanceTemplate]().
+				SetLogger(logger).SetTenancyLogic(tenancy).Build()
+			Expect(err).ToNot(HaveOccurred())
+			_, err = templatesDao.Create().SetObject(privatev1.BareMetalInstanceTemplate_builder{
+				Id:           "osac.templates.nico_bm_host_provisioning",
+				Title:        "NICo BMaaS pilot",
+				InstanceType: bareMetalInstanceTypeReference("default-type"),
+				Metadata: privatev1.Metadata_builder{
+					Tenant: testTenant,
+					Name:   "nico-bm-host-provisioning-overlap",
+				}.Build(),
+			}.Build()).Do(ctx)
+			Expect(err).ToNot(HaveOccurred())
+			_, err = server.Create(ctx, privatev1.BareMetalInstancesCreateRequest_builder{
+				Object: privatev1.BareMetalInstance_builder{
+					Metadata: privatev1.Metadata_builder{Name: fmt.Sprintf("nico-%s", uuid.NewString()[:8])}.Build(),
+					Spec: privatev1.BareMetalInstanceSpec_builder{
+						DiskImage:    privatev1.DiskImageReference_builder{Id: "default-bmi-disk-image"}.Build(),
+						Template:     privatev1.BareMetalInstanceTemplateReference_builder{Id: "osac.templates.nico_bm_host_provisioning"}.Build(),
+						SshPublicKey: new(testSSHPublicKey),
+						NetworkAttachments: []*privatev1.BareMetalNetworkAttachment{
+							privatev1.BareMetalNetworkAttachment_builder{
+								Subnet: privatev1.SubnetLocalReference_builder{Id: subnetID}.Build(),
+								SecurityGroups: []*privatev1.SecurityGroupLocalReference{
+									privatev1.SecurityGroupLocalReference_builder{Id: sgID}.Build(),
+								},
+							}.Build(),
+						},
+					}.Build(),
+				}.Build(),
+			}.Build())
+			Expect(grpcstatus.Code(err)).To(Equal(grpccodes.FailedPrecondition))
+			Expect(err.Error()).To(ContainSubstring("overlaps another Subnet of this tenant"))
+		})
+
 		It("rejects Create when a security group is assigned to a different Hub than its subnet", func() {
 			subnetID, _ := createSubnet(new("netris"), nil)
 			subnet, err := subnetDao.Get().SetId(subnetID).Do(ctx)

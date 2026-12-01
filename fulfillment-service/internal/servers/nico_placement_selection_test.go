@@ -84,3 +84,36 @@ var _ = Describe("selectNicoPlacementTarget", func() {
 			grpccodes.FailedPrecondition, "more than one compatible"),
 	)
 })
+
+var _ = Describe("nicoPrefixOverlaps", func() {
+	target := &privatev1.BareMetalPlacementTarget{
+		Spec: &privatev1.BareMetalPlacementTargetSpec{SiteId: "site-a", NetworkConfigRef: "fnn"},
+	}
+	requested := netip.MustParsePrefix("10.181.0.32/28")
+
+	prefix := func(subnet, site, config, cidr string, state privatev1.NetworkRealizationState) *privatev1.NetworkRealization {
+		return &privatev1.NetworkRealization{
+			Metadata: &privatev1.Metadata{},
+			Spec: &privatev1.NetworkRealizationSpec{
+				OsacSubnetId: subnet, SiteId: site, NetworkConfigRef: config, RequestedCidr: cidr,
+			},
+			Status: &privatev1.NetworkRealizationStatus{State: state},
+		}
+	}
+	pending := privatev1.NetworkRealizationState_NETWORK_REALIZATION_STATE_PENDING
+	deleted := privatev1.NetworkRealizationState_NETWORK_REALIZATION_STATE_DELETED
+
+	DescribeTable("detects a realized Prefix of another Subnet in the same block",
+		func(realization *privatev1.NetworkRealization, overlaps bool) {
+			Expect(nicoPrefixOverlaps([]*privatev1.NetworkRealization{realization}, "sn-b", target, requested)).To(Equal(overlaps))
+		},
+		Entry("same CIDR, other Subnet", prefix("sn-a", "site-a", "fnn", "10.181.0.32/28", pending), true),
+		Entry("containing CIDR, other Subnet", prefix("sn-a", "site-a", "fnn", "10.181.0.0/24", pending), true),
+		Entry("same Subnet is reused", prefix("sn-b", "site-a", "fnn", "10.181.0.32/28", pending), false),
+		Entry("disjoint CIDR", prefix("sn-a", "site-a", "fnn", "10.181.0.48/28", pending), false),
+		Entry("other site", prefix("sn-a", "site-b", "fnn", "10.181.0.32/28", pending), false),
+		Entry("other network configuration", prefix("sn-a", "site-a", "other", "10.181.0.32/28", pending), false),
+		Entry("deleted realization", prefix("sn-a", "site-a", "fnn", "10.181.0.32/28", deleted), false),
+		Entry("VPC realization (no Subnet)", prefix("", "site-a", "fnn", "", pending), false),
+	)
+})
