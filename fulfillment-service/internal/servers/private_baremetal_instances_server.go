@@ -454,32 +454,9 @@ func (s *PrivateBareMetalInstancesServer) pinNicoPlacementTarget(ctx context.Con
 	if result.GetTotal() > int32(len(result.GetItems())) {
 		return grpcstatus.Error(grpccodes.FailedPrecondition, "too many placement targets to select safely")
 	}
-	var selected *privatev1.BareMetalPlacementTarget
-	var providerType string
-	for _, target := range result.GetItems() {
-		if target.GetMetadata().GetDeletionTimestamp() != nil || target.GetMetadata().GetTenant() != candidate.GetMetadata().GetTenant() ||
-			target.GetSpec().GetOsacTenantId() != candidate.GetMetadata().GetTenant() ||
-			target.GetSpec().GetSiteId() == "" || target.GetSpec().GetNetworkConfigRef() == "" ||
-			!target.GetStatus().GetReady() || target.GetStatus().GetValidatedFingerprint() == "" || target.GetStatus().GetValidatedAt() == nil {
-			continue
-		}
-		block, parseErr := netip.ParsePrefix(target.GetStatus().GetObservedIpBlockCidr())
-		if parseErr != nil || !block.Addr().Is4() || block.Masked() != block || !block.Contains(requested.Addr()) || requested.Bits() < block.Bits() {
-			continue
-		}
-		for _, mapping := range target.GetSpec().GetInstanceTypeMappings() {
-			if mapping.GetOsacInstanceTypeId() != typeID {
-				continue
-			}
-			if selected != nil {
-				return grpcstatus.Error(grpccodes.FailedPrecondition, "more than one compatible bare metal capacity mapping")
-			}
-			selected = target
-			providerType = mapping.GetNicoInstanceTypeId()
-		}
-	}
-	if selected == nil {
-		return grpcstatus.Error(grpccodes.FailedPrecondition, "this Subnet cannot be used with the selected bare metal hardware")
+	selected, providerType, err := selectNicoPlacementTarget(result.GetItems(), candidate.GetMetadata().GetTenant(), typeID, requested)
+	if err != nil {
+		return err
 	}
 	if candidate.GetStatus() == nil {
 		candidate.SetStatus(&privatev1.BareMetalInstanceStatus{})
@@ -491,6 +468,60 @@ func (s *PrivateBareMetalInstancesServer) pinNicoPlacementTarget(ctx context.Con
 	candidate.GetStatus().SetPlacementNetworkConfigRef(selected.GetSpec().GetNetworkConfigRef())
 	candidate.GetStatus().SetPlacementProviderConfigRef(selected.GetSpec().GetProviderConfigRef())
 	return nil
+}
+
+// selectNicoPlacementTarget returns the one Ready placement target of the tenant
+// that maps the OSAC instance type and whose observed IP Block contains the
+// Subnet, with the mapped NICo instance type. The error tells apart hardware
+// that is not offered to the tenant, capacity that is not Ready (temporary),
+// and a Subnet outside every Ready block.
+func selectNicoPlacementTarget(targets []*privatev1.BareMetalPlacementTarget, tenant string, typeID string,
+	requested netip.Prefix) (*privatev1.BareMetalPlacementTarget, string, error) {
+	var selected *privatev1.BareMetalPlacementTarget
+	var providerType string
+	offered, ready := false, false
+	for _, target := range targets {
+		if target.GetMetadata().GetDeletionTimestamp() != nil || target.GetMetadata().GetTenant() != tenant ||
+			target.GetSpec().GetOsacTenantId() != tenant {
+			continue
+		}
+		var mapped string
+		mappings := 0
+		for _, mapping := range target.GetSpec().GetInstanceTypeMappings() {
+			if mapping.GetOsacInstanceTypeId() == typeID {
+				mapped = mapping.GetNicoInstanceTypeId()
+				mappings++
+			}
+		}
+		if mappings == 0 {
+			continue
+		}
+		offered = true
+		if target.GetSpec().GetSiteId() == "" || target.GetSpec().GetNetworkConfigRef() == "" ||
+			!target.GetStatus().GetReady() || target.GetStatus().GetValidatedFingerprint() == "" || target.GetStatus().GetValidatedAt() == nil {
+			continue
+		}
+		ready = true
+		block, parseErr := netip.ParsePrefix(target.GetStatus().GetObservedIpBlockCidr())
+		if parseErr != nil || !block.Addr().Is4() || block.Masked() != block || !block.Contains(requested.Addr()) || requested.Bits() < block.Bits() {
+			continue
+		}
+		if selected != nil || mappings > 1 {
+			return nil, "", grpcstatus.Error(grpccodes.FailedPrecondition, "more than one compatible bare metal capacity mapping")
+		}
+		selected = target
+		providerType = mapped
+	}
+	switch {
+	case selected != nil:
+		return selected, providerType, nil
+	case !offered:
+		return nil, "", grpcstatus.Error(grpccodes.FailedPrecondition, "the selected bare metal hardware is not offered to this tenant")
+	case !ready:
+		return nil, "", grpcstatus.Error(grpccodes.Unavailable, "bare metal capacity for the selected hardware is temporarily unavailable")
+	default:
+		return nil, "", grpcstatus.Error(grpccodes.FailedPrecondition, "this Subnet cannot be used with the selected bare metal hardware")
+	}
 }
 
 // resolveCreationSource accepts exactly one provisioning source: spec.catalog_item or
