@@ -95,6 +95,12 @@ cat > "${temporary_dir}/type.json" <<'JSON'
 }
 JSON
 
+if [[ "${NICO_PILOT_FABRIC_MANAGER:-}" == nico ]]; then
+  jq '.spec.nico_pool = {site_id:"d88d241d-a727-49c9-9fbb-521595a4eaa5",instance_type_id:"fce88359-c3bc-48b7-8029-b0f4466a2538"}' \
+    "${temporary_dir}/type.json" > "${temporary_dir}/fabric-type.json"
+  mv "${temporary_dir}/fabric-type.json" "${temporary_dir}/type.json"
+fi
+
 cat > "${temporary_dir}/template.json" <<'JSON'
 {
   "id": "osac.templates.nico_bm_host_provisioning",
@@ -205,7 +211,9 @@ ensure_resource() {
 }
 
 ensure_resource bare_metal_instance_types nico-gb300-nvl72 "${temporary_dir}/type.json" type
-ensure_resource bare_metal_placement_targets nico-gb300-fnn-nvl72 "${temporary_dir}/placement-target.json" target
+if [[ "${NICO_PILOT_FABRIC_MANAGER:-}" != nico ]]; then
+  ensure_resource bare_metal_placement_targets nico-gb300-fnn-nvl72 "${temporary_dir}/placement-target.json" target
+fi
 ensure_resource baremetal_instance_templates osac.templates.nico_bm_host_provisioning "${temporary_dir}/template.json" template
 ensure_resource disk_images centos-stream-10 "${temporary_dir}/image.json" image
 

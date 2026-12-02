@@ -232,6 +232,11 @@ func (r *VirtualNetworkReconciler) handleProvisioning(ctx context.Context, vnet 
 		setReadyConditionFailed(&vnet.Status.Conditions, message)
 	}
 
+	onInvalidOutput := func(message string) {
+		markInvalidNetworkJob(provisioning.FindLatestJobByType(vnet.Status.ProvisioningJobs, v1alpha1.JobTypeProvision), vnet.Status.DesiredConfigVersion, message)
+		onProvisioningFailure(message)
+	}
+
 	return provisioning.RunProvisioningLifecycle(ctx, r.ProvisioningProvider, vnet,
 		&provisioning.State{Jobs: &vnet.Status.ProvisioningJobs, DesiredConfigVersion: vnet.Status.DesiredConfigVersion},
 		r.MaxJobHistory, r.StatusPollInterval,
@@ -239,19 +244,20 @@ func (r *VirtualNetworkReconciler) handleProvisioning(ctx context.Context, vnet 
 			OnFailed:      onProvisioningFailure,
 			OnOutputError: onProvisioningFailure,
 			OnSuccess: func(status provisioning.ProvisionStatus) {
-				if vnet.Annotations[osacImplementationStrategyAnnotation] == agentlessNetImplementationStrategy {
+				if vnet.Annotations[osacImplementationStrategyAnnotation] == "nico" {
+					network := nicoNetworkStatus(status)
+					if network.SiteID == "" || network.TenantID == "" || network.VPCID == "" {
+						onInvalidOutput("NICo job returned incomplete VPC identity")
+						return
+					}
+					vnet.Status.Nico = network
+					vnet.Status.BackendNetworkID = network.VPCID
+				} else if vnet.Annotations[osacImplementationStrategyAnnotation] == agentlessNetImplementationStrategy {
 					vnet.Status.BackendNetworkID = string(vnet.UID)
 				} else if backendID := outputString(status.Outputs, "vpc_id", "backend_network_id", "backendNetworkId"); backendID != "" {
 					vnet.Status.BackendNetworkID = backendID
 				} else if vnet.Status.BackendNetworkID == "" && vnet.Annotations[osacImplementationStrategyAnnotation] == netrisFabricManager {
-					message := "AAP job succeeded but returned no vpc_id artifact for the Netris VirtualNetwork"
-					vnet.Status.Phase = v1alpha1.VirtualNetworkPhaseFailed
-					if job := provisioning.FindLatestJobByType(vnet.Status.ProvisioningJobs, v1alpha1.JobTypeProvision); job != nil {
-						job.State = v1alpha1.JobStateFailed
-						job.Message = message
-						job.ConfigVersion = vnet.Status.DesiredConfigVersion
-					}
-					setReadyConditionFailed(&vnet.Status.Conditions, message)
+					onInvalidOutput("AAP job succeeded but returned no vpc_id artifact for the Netris VirtualNetwork")
 					return
 				}
 				vnet.Status.Phase = v1alpha1.VirtualNetworkPhaseReady
@@ -267,6 +273,25 @@ func (r *VirtualNetworkReconciler) handleProvisioning(ctx context.Context, vnet 
 			return r.updateStatusWithRetry(ctx, client.ObjectKeyFromObject(vnet), vnet.Status)
 		},
 	)
+}
+
+func markInvalidNetworkJob(job *v1alpha1.JobStatus, version, message string) {
+	if job != nil {
+		job.State = v1alpha1.JobStateFailed
+		job.Message = message
+		job.ConfigVersion = version
+	}
+}
+
+func nicoNetworkStatus(status provisioning.ProvisionStatus) *v1alpha1.NicoNetworkStatus {
+	return &v1alpha1.NicoNetworkStatus{
+		SiteID:       outputString(status.Outputs, "nico_site_id"),
+		TenantID:     outputString(status.Outputs, "nico_tenant_id"),
+		VPCID:        outputString(status.Outputs, "vpc_id"),
+		VPCPrefixID:  outputString(status.Outputs, "vpc_prefix_id"),
+		IPBlockID:    outputString(status.Outputs, "ip_block_id"),
+		ObservedCIDR: outputString(status.Outputs, "observed_cidr"),
+	}
 }
 
 // handleDelete processes VirtualNetwork deletion

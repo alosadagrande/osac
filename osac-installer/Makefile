@@ -358,6 +358,11 @@ upgrade-nico-fnn-pilot: ## Upgrade the existing Launchpad pilot and validate its
 	kubectl -n "$(NS)" rollout restart deployment/bmf-operator-controller-manager
 	kubectl -n "$(NS)" rollout status deployment/bmf-operator-controller-manager --timeout=5m
 
+.PHONY: install-nico-fabric-pilot
+install-nico-fabric-pilot: ## Install the NICo-managed Launchpad demo on a fresh dev-full Kind infra cluster
+	@test "$(PLATFORM)/$(PROFILE)/$(NS)" = kind/dev-full/osac
+	NICO_PILOT_FABRIC_MANAGER=nico $(MAKE) redeploy-nico-pilot NICO_PILOT_ENABLE_BMF=yes
+
 .PHONY: nico-pilot-redeploy-test
 nico-pilot-redeploy-test: ## Test the NICo pilot redeploy guards and command wiring
 	python3 scripts/dev-full/test-redeploy-nico-pilot.py

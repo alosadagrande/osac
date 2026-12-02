@@ -50,6 +50,8 @@
 {{- if $creds.password }}
 {{- $sec = merge (dict "NETRIS_PASSWORD" $creds.password) $explicitSec -}}
 {{- end }}
+{{- else if eq $fabricManager "nico" -}}
+{{- $cfg = merge (dict "NETWORK_CLASS" "nico" "NETWORK_STEPS_COLLECTION" "nico.steps") $explicitCfg -}}
 {{- else if $agentlessEnabled -}}
 {{- $cfg = merge (dict "NETWORK_CLASS" "agentless_net" "NETWORK_STEPS_COLLECTION" "agentless_net.steps") $explicitCfg -}}
 {{- end }}

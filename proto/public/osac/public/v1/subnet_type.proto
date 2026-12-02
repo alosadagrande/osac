@@ -127,6 +127,7 @@ message SubnetStatus {
   //
   // For READY state, this is typically empty or contains confirmation like "Subnet ready for compute instances".
   optional string message = 2;
+
 }
 
 // Lifecycle states for Subnet resources.

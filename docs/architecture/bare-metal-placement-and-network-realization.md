@@ -1,4 +1,21 @@
-# Bare-metal placement and network realization: FNN pilot implementation
+# NICo bare-metal placement and FNN networking
+
+## NICo as the deployment fabric manager
+
+The Launchpad profile selects `fabric_manager=nico` on the deployment NetworkClass. The site administrator configures one OSAC tenant, one NICo tenant, one site, the derived tenant IP Block UUID and the FNN routing profile. A CIDR can occur at several sites and on both a root and derived block. Reconciliation verifies the site, tenant, block identity and requested range before creating a prefix.
+
+| OSAC owner | NICo object | When OSAC reconciles it | Persistent identity |
+| --- | --- | --- | --- |
+| VirtualNetwork | FNN VPC | Network create and delete | Hub CR status records site, NICo tenant and VPC ID |
+| Subnet | Exact VPC Prefix | Subnet create and delete | Hub CR status adds parent VPC, block ID, prefix ID and observed CIDR |
+| BareMetalInstanceType | Existing site-specific Instance Type | Admin registers the offering and validates its allocation | Private `spec.nico_pool` holds site and NICo type ID |
+| BareMetalInstance | Instance on an allocated Machine | BMI create and delete | Admission pins site and pool. BMF records instance, machine and interface feedback |
+
+Network jobs pin provider scope on their owner CR before the first remote write. They recover their objects using the VPC's stable ID and OSAC ownership labels, or the subnet's stable prefix name within that VPC. A BMI consumes both Ready network objects at the offering's site. Deleting a BMI releases the machine. Deleting a subnet removes its prefix before deletion of the parent network removes its VPC. Provider UUIDs are available to admins through Kubernetes. Tenants use their OSAC object references and the assigned IP.
+
+The pilot implements one site per network, with no subnet replication or inter-site routing. A pool at another site fails admission even when that site advertises the same CIDR. The FNN attachment path serves NICo BMIs. VM and cluster attachment support and NICo security-group enforcement require further integration. The Launchpad security group exposes a no-op condition. The commands and expected objects are in the [fabric manager demo](../../osac-aap/docs/nico-fnn-fabric-manager-demo.md).
+
+## Previous placement-target pilot
 
 This draft follows the [OSAC-7351 working design](https://redhat.atlassian.net/browse/OSAC-7351). It adds two **private Fulfillment API** records. They are not Kubernetes CRDs and are never selected by tenants. `NetworkClass.fabricManager` continues to select the ordinary fabric manager; the NICo adapter is invoked only after a NICo capacity target has been selected for a BMI.
 

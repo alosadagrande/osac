@@ -52,8 +52,19 @@ message BareMetalInstanceTypeSpec {
   // Labels are passed directly to the inventory backend using backend-native naming conventions.
   BareMetalLabelSelector host_label_selector = 3 [(cleanapi.field).private = true, (buf.validate.field).required = true];
 
+  // Provider-managed pool for NICo bare-metal provisioning.
+  NicoHardwarePool nico_pool = 5 [(cleanapi.field).private = true];
+
   // Backend fabric bindings for hosts selected by this instance type.
   BareMetalFabricBindings fabric_bindings = 4 [(cleanapi.field).private = true];
+}
+
+// NICo hardware pool at a specific site.
+message NicoHardwarePool {
+  option (cleanapi.message).private = true;
+
+  string site_id = 1 [(buf.validate.field).string.uuid = true];
+  string instance_type_id = 2 [(buf.validate.field).string.uuid = true];
 }
 
 // Fabric-manager profile references for a bare metal instance type.

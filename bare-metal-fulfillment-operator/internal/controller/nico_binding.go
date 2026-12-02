@@ -108,7 +108,7 @@ func (r *BareMetalInstanceReconciler) loadNicoBindings() (*nicoBindingsFile, err
 		case isCleanID(binding.OSACSubnetID):
 			key = binding.OSACTenantID + "\x00subnet\x00" + binding.OSACSubnetID
 		default:
-			return nil, fmt.Errorf("NICo tenant binding %d needs a placement target, BareMetalInstanceType or Subnet", i)
+			return nil, fmt.Errorf("NICo tenant binding %d needs a BareMetalInstanceType or a Subnet, or a legacy placement target", i)
 		}
 		if _, exists := seen[key]; exists {
 			return nil, fmt.Errorf("duplicate NICo tenant binding for one OSAC tenant")
@@ -164,7 +164,11 @@ func (r *BareMetalInstanceReconciler) withNicoCredentials(ctx context.Context, b
 		}
 		typeMatch := binding.OSACBareMetalInstanceTypeID != "" && binding.OSACBareMetalInstanceTypeID == instanceTypeID
 		subnetMatch := binding.OSACSubnetID != "" && binding.OSACSubnetID == subnetID
-		if bmi.Annotations["osac.openshift.io/placement-nico-instance-type-id"] != "" {
+		if bmi.Annotations["osac.openshift.io/placement-nico-instance-type-id"] != "" && bmi.Annotations["osac.openshift.io/placement-target-id"] == "" {
+			if !typeMatch || binding.SiteID != bmi.Annotations["osac.openshift.io/placement-site-id"] {
+				continue
+			}
+		} else if bmi.Annotations["osac.openshift.io/placement-nico-instance-type-id"] != "" {
 			if binding.PlacementTargetID != bmi.Annotations["osac.openshift.io/placement-target-id"] ||
 				binding.OSACBareMetalInstanceTypeID != "" || binding.OSACSubnetID != "" {
 				continue

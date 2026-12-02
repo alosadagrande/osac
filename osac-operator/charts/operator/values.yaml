@@ -150,6 +150,11 @@ networkManagers:
         which delegates overlay work here. Capabilities: ipv4 only.
       capabilities:
       - ipv4
+    nico:
+      enabled: false
+      description: NICo FNN IPv4 VPC and Prefix lifecycle for bare-metal attachments.
+      capabilities:
+      - ipv4
     agentless_net:
       enabled: false
       externalIPContractVersion: v1

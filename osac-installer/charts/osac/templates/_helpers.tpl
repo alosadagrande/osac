@@ -355,6 +355,8 @@ facade vs low-level surface mismatches).
 {{- $cfSec = merge (dict "NETRIS_PASSWORD" $creds.password) $cfSec -}}
 {{- $nfSec = merge (dict "NETRIS_PASSWORD" $creds.password) $nfSec -}}
 {{- end }}
+{{- else if eq $networking.fabricManager "nico" -}}
+{{- $cfCfg = merge (dict "NETWORK_CLASS" "nico" "NETWORK_STEPS_COLLECTION" "nico.steps") $cfCfg -}}
 {{- else if $agentlessEnabled -}}
 {{- $derived := dict "NETWORK_CLASS" "agentless_net" "NETWORK_STEPS_COLLECTION" "agentless_net.steps" -}}
 {{- $cfCfg = merge $derived $cfCfg -}}
@@ -397,7 +399,7 @@ facade vs low-level surface mismatches).
 {{- $networkManagersEnabled := $nm.enabled | default false -}}
 {{- $fabricManagers := $nm.fabricManagers | default dict -}}
 {{- $k8sManagers := $nm.k8sManagers | default dict -}}
-{{- if and (not $netExpertNetworkManagers) (or $netrisEnabled $agentlessEnabled $cudnEnabled) (not $networkManagersEnabled) }}
+{{- if and (not $netExpertNetworkManagers) (or $netrisEnabled $agentlessEnabled $cudnEnabled (eq $networking.fabricManager "nico")) (not $networkManagersEnabled) }}
   {{- fail "global.networking requires operator.networkManagers.enabled=true" }}
 {{- end }}
 {{- if $cudnEnabled -}}
@@ -459,7 +461,7 @@ facade vs low-level surface mismatches).
 {{- if and (not $netExpertNetworkManagers) $netrisEnabled (eq $fabricManager "netris") }}
 {{- $mgrEnabled = true -}}
 {{- end }}
-{{- if and (not $netExpertNetworkManagers) $agentlessStubEnabled (eq $fabricManager "agentless_net") }}
+{{- if and (not $netExpertNetworkManagers) (or (and $agentlessStubEnabled (eq $fabricManager "agentless_net")) (and (eq $networking.fabricManager "nico") (eq $fabricManager "nico"))) }}
 {{- $mgrEnabled = true -}}
 {{- end }}
 {{- if not $mgrEnabled }}

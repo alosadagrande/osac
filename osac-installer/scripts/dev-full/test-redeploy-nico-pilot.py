@@ -78,6 +78,38 @@ esac
     def calls_text(self):
         return self.calls.read_text()
 
+    def test_fresh_fabric_install_enables_controllers_after_credentials(self):
+        pilot_dir = self.root / ".local/share/nico-pilot"
+        pilot_dir.mkdir(parents=True)
+        for name in ("ca-bundle.crt", "ncx-service-secret.txt"):
+            (pilot_dir / name).write_text("fixture")
+        self.env.update(HOME=str(self.root), NICO_PILOT_FABRIC_MANAGER="nico",
+                        NICO_PILOT_ENABLE_BMF="yes", NICO_PILOT_DEFAULT_CIDR="10.181.0.64/28")
+        (self.bin / "helm").write_text("#!/bin/sh\necho '[]'\n")
+        # Preserve the real Bash and Python interpreters for the installer and
+        # CIDR validation. Record the two cluster-facing configuration steps.
+        (self.bin / "bash").write_text("""#!/bin/sh
+case "$1" in *seed-nico-bmi-pilot.sh) echo seed >> "$CALLS" ;; *) exec /bin/bash "$@" ;; esac
+""")
+        (self.bin / "bash").chmod(0o755)
+        (self.bin / "python3").write_text("""#!/bin/sh
+case "$1" in *configure-nico-fnn-pilot.py) echo credentials >> "$CALLS" ;; *) exec /usr/bin/python3 "$@" ;; esac
+""")
+        (self.bin / "python3").chmod(0o755)
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.calls_text().splitlines()
+        stages = [i for i, line in enumerate(calls) if "install-osac " in line]
+        self.assertEqual(len(stages), 2)
+        stage, activate = stages
+        self.assertIn("operator.controllers.networking=false", calls[stage])
+        self.assertIn("--set bmf.replicaCount=0", calls[stage])
+        self.assertIn("kind-instance-nico-fabric.yaml", calls[activate])
+        self.assertIn("subnetIPv4CIDR=10.181.0.64/28", calls[activate])
+        self.assertLess(stage, next(i for i, line in enumerate(calls) if "install-devstack " in line))
+        self.assertLess(calls.index("seed"), calls.index("credentials"))
+        self.assertLess(calls.index("credentials"), activate)
+
     def test_wrong_cluster_stops_before_fetch_or_deploy(self):
         self.env["FAKE_CONTEXT"] = "nico-hub"
         result = self.run_script()

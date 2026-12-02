@@ -42,7 +42,7 @@ Returns a dict with:
   {{- $k8sManager = "k8s_only" -}}
 {{- end -}}
 
-{{- $allowedFabric := list "" "netris" "agentless_net" "cudn_net" -}}
+{{- $allowedFabric := list "" "netris" "agentless_net" "cudn_net" "nico" -}}
 {{- $reservedFabric := list "vlan" -}}
 {{- $allowedK8s := list "" "k8s_only" -}}
 
@@ -50,7 +50,7 @@ Returns a dict with:
   {{- fail (printf "global.networking.fabricManager %q is reserved and not yet supported" $fabricManager) -}}
 {{- end -}}
 {{- if not (has $fabricManager $allowedFabric) -}}
-  {{- fail (printf "global.networking.fabricManager must be \"\", netris, agentless_net, or cudn_net (got %q)" $fabricManager) -}}
+  {{- fail (printf "global.networking.fabricManager must be \"\", netris, nico, agentless_net, or cudn_net (got %q)" $fabricManager) -}}
 {{- end -}}
 {{- if not (has $k8sManager $allowedK8s) -}}
   {{- fail (printf "global.networking.k8sManager must be \"\" or k8s_only (got %q)" $k8sManager) -}}
@@ -69,6 +69,9 @@ Returns a dict with:
 {{- if $aapNetrisEnabled -}}
   {{- $aapNetworkClass = "netris" -}}
   {{- $aapNetworkSteps = "netris.steps" -}}
+{{- else if eq $fabricManager "nico" -}}
+  {{- $aapNetworkClass = "nico" -}}
+  {{- $aapNetworkSteps = "nico.steps" -}}
 {{- else if eq $fabricManager "agentless_net" -}}
   {{- $aapNetworkClass = "agentless_net" -}}
   {{- $aapNetworkSteps = "agentless_net.steps" -}}
@@ -84,6 +87,9 @@ Returns a dict with:
 {{- if eq $fabricManager "netris" -}}
   {{- $defaultTitle = "Netris Network Implementation" -}}
   {{- $defaultDescription = "Provisions networking resources using Netris Controller API." -}}
+{{- else if eq $fabricManager "nico" -}}
+  {{- $defaultTitle = "NICo FNN" -}}
+  {{- $defaultDescription = "Site-local IPv4 VPCs and exact prefixes for NICo bare-metal attachments." -}}
 {{- else if eq $fabricManager "agentless_net" -}}
   {{- $defaultTitle = "AgentlessNet VirtualNetwork and Subnet baseline" -}}
   {{- $defaultDescription = "Implements UID-keyed VirtualNetwork namespaces, /31 transit links, Cumulus Subnet VLANs, gateways, and per-VirtualNetwork DHCP. SecurityGroups, NAT, workload attachment, BGP, and external access remain unsupported." -}}
@@ -127,7 +133,7 @@ Returns a dict with:
   {{- fail (printf "NetworkClass fabricManager %q is reserved and not yet supported" $effectiveFabric) -}}
 {{- end -}}
 {{- if and (ne $effectiveFabric "") (not (has $effectiveFabric $allowedFabric)) -}}
-  {{- fail (printf "NetworkClass fabricManager must be \"\", netris, agentless_net, or cudn_net (got %q)" $effectiveFabric) -}}
+  {{- fail (printf "NetworkClass fabricManager must be \"\", netris, nico, agentless_net, or cudn_net (got %q)" $effectiveFabric) -}}
 {{- end -}}
 {{- if and (ne $effectiveK8s "") (not (has $effectiveK8s $allowedK8s)) -}}
   {{- fail (printf "NetworkClass k8sManager must be \"\" or k8s_only (got %q)" $effectiveK8s) -}}

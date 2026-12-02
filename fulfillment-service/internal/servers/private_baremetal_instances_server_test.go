@@ -3282,7 +3282,7 @@ var _ = Describe("Private bare metal instances server", func() {
 			Expect(err).ToNot(HaveOccurred())
 			legacy, err := targets.Create().SetObject(&privatev1.BareMetalPlacementTarget{
 				Metadata: &privatev1.Metadata{Tenant: testTenant, Name: "pilot-target"},
-				Spec: &privatev1.BareMetalPlacementTargetSpec{OsacTenantId: testTenant, OsacInstanceTypeId: "gb300",
+				Spec: &privatev1.BareMetalPlacementTargetSpec{OsacTenantId: testTenant, OsacInstanceTypeId: "gb300", //nolint:staticcheck // Existing placement targets can contain the legacy field.
 					SiteId: "site-a", ProviderConfigRef: "capacity-a", NetworkConfigRef: "network-a"},
 				Status: &privatev1.BareMetalPlacementTargetStatus{Ready: true, ValidatedFingerprint: "legacy"},
 			}).Do(ctx)
@@ -3290,7 +3290,7 @@ var _ = Describe("Private bare metal instances server", func() {
 			service, err := NewPrivateBareMetalPlacementTargetsServer(logger, attribution, tenancy, nil)
 			Expect(err).ToNot(HaveOccurred())
 			object := legacy.GetObject()
-			object.Spec.SetOsacInstanceTypeId("")
+			object.Spec.SetOsacInstanceTypeId("") //nolint:staticcheck // Existing placement targets can contain the legacy field.
 			mapping := &privatev1.BareMetalPlacementInstanceTypeMapping{
 				OsacInstanceTypeId: "gb300", NicoInstanceTypeId: "fce88359-c3bc-48b7-8029-b0f4466a2538",
 			}
@@ -3307,6 +3307,64 @@ var _ = Describe("Private bare metal instances server", func() {
 			Expect(result.GetObject().GetSpec().GetInstanceTypeMappings()).To(HaveLen(1))
 			Expect(result.GetObject().GetId()).To(Equal(object.GetId()))
 		})
+
+		DescribeTable("NICo fabric manager admission", func(networkSite string) {
+			subnetID, sgID := createSubnet(new("nico"), nil)
+			subnet, err := subnetDao.Get().SetId(subnetID).Do(ctx)
+			Expect(err).ToNot(HaveOccurred())
+			subnet.GetObject().GetStatus().SetNicoSiteId(networkSite)
+			_, err = subnetDao.Update().SetObject(subnet.GetObject()).Do(ctx)
+			Expect(err).ToNot(HaveOccurred())
+			types, err := dao.NewGenericDAO[*privatev1.BareMetalInstanceType]().SetLogger(logger).SetTenancyLogic(tenancy).Build()
+			Expect(err).ToNot(HaveOccurred())
+			instanceType, err := types.Get().SetId("default-type").Do(ctx)
+			Expect(err).ToNot(HaveOccurred())
+			instanceType.GetObject().GetSpec().SetNicoPool(&privatev1.NicoHardwarePool{SiteId: "site-a", InstanceTypeId: "pool-a"})
+			_, err = types.Update().SetObject(instanceType.GetObject()).Do(ctx)
+			Expect(err).ToNot(HaveOccurred())
+			templatesDao, err := dao.NewGenericDAO[*privatev1.BareMetalInstanceTemplate]().
+				SetLogger(logger).SetTenancyLogic(tenancy).Build()
+			Expect(err).ToNot(HaveOccurred())
+			_, err = templatesDao.Create().SetObject(privatev1.BareMetalInstanceTemplate_builder{
+				Id:           "osac.templates.nico_bm_host_provisioning",
+				Title:        "NICo BMaaS pilot",
+				InstanceType: bareMetalInstanceTypeReference("default-type"),
+				Metadata: privatev1.Metadata_builder{
+					Tenant: testTenant,
+					Name:   "nico-bm-host-provisioning-test",
+				}.Build(),
+			}.Build()).Do(ctx)
+			Expect(err).ToNot(HaveOccurred())
+			created, err := server.Create(ctx, privatev1.BareMetalInstancesCreateRequest_builder{
+				Object: privatev1.BareMetalInstance_builder{
+					Metadata: privatev1.Metadata_builder{Name: fmt.Sprintf("nico-%s", uuid.NewString()[:8])}.Build(),
+					Spec: privatev1.BareMetalInstanceSpec_builder{
+						DiskImage:    privatev1.DiskImageReference_builder{Id: "default-bmi-disk-image"}.Build(),
+						Template:     privatev1.BareMetalInstanceTemplateReference_builder{Id: "osac.templates.nico_bm_host_provisioning"}.Build(),
+						SshPublicKey: new(testSSHPublicKey),
+						NetworkAttachments: []*privatev1.BareMetalNetworkAttachment{
+							privatev1.BareMetalNetworkAttachment_builder{
+								Subnet: privatev1.SubnetLocalReference_builder{Id: subnetID}.Build(),
+								SecurityGroups: []*privatev1.SecurityGroupLocalReference{
+									privatev1.SecurityGroupLocalReference_builder{Id: sgID}.Build(),
+								},
+							}.Build(),
+						},
+					}.Build(),
+				}.Build(),
+			}.Build())
+			if networkSite != "site-a" {
+				Expect(grpcstatus.Code(err)).To(Equal(grpccodes.FailedPrecondition))
+				return
+			}
+			Expect(err).ToNot(HaveOccurred())
+			Expect(created.GetObject().GetStatus().GetPlacementSiteId()).To(Equal(networkSite))
+			Expect(created.GetObject().GetStatus().GetPlacementNicoInstanceTypeId()).To(Equal("pool-a"))
+			Expect(created.GetObject().GetStatus().GetPlacementTargetId()).To(BeEmpty())
+		},
+			Entry("accepts the mapped pool at the subnet site", "site-a"),
+			Entry("rejects a pool at a different site", "site-b"),
+		)
 
 		It("allows the NICo template to own fabric programming for a resolved tenant subnet", func() {
 			subnetID, sgID := createSubnet(nil, new("cudn_localnet"))

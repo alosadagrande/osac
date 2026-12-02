@@ -388,11 +388,12 @@ func (s *PrivateBareMetalInstancesServer) prepareCreate(ctx context.Context, can
 				hubID:        group.GetStatus().GetHub(),
 			})
 		}
-		// The NICo BMI backend programs the Machine's tenant network as part of
-		// Instance creation. Its AAP role verifies the tenant Subnet mapping;
-		// requiring an OSAC fabric manager here would couple that atomic NICo
-		// operation to the generic BMF network handoff path.
+		// NICo attaches the physical interface when it allocates the Instance.
+		// The generic BMF fabric handoff applies to other inventory backends.
 		if refKey(candidate.GetSpec().GetTemplate()) != "osac.templates.nico_bm_host_provisioning" {
+			if subnet.GetStatus().GetNicoSiteId() != "" {
+				return nil, grpcstatus.Error(grpccodes.FailedPrecondition, "this network requires a NICo hardware offering")
+			}
 			if err = validateBareMetalSubnetFabricManager(ctx, subnet, fmt.Sprintf("network_attachments[%d]", i), s.virtualNetworksDao, s.networkClassesDao, s.logger); err != nil {
 				return
 			}
@@ -425,7 +426,7 @@ func (s *PrivateBareMetalInstancesServer) prepareCreate(ctx context.Context, can
 			return nil, grpcstatus.Error(grpccodes.InvalidArgument, err.Error())
 		}
 		if refKey(candidate.GetSpec().GetTemplate()) == "osac.templates.nico_bm_host_provisioning" {
-			if err := s.pinNicoPlacementTarget(ctx, candidate, instanceType.GetId(), placementSubnet); err != nil {
+			if err := s.pinNicoHardware(ctx, candidate, instanceType, placementSubnet); err != nil {
 				return nil, err
 			}
 		}
@@ -433,6 +434,27 @@ func (s *PrivateBareMetalInstancesServer) prepareCreate(ctx context.Context, can
 	}
 
 	return nil, grpcstatus.Errorf(grpccodes.InvalidArgument, "disk_image is mandatory")
+}
+
+// pinNicoHardware binds a fabric-managed BMI to the offering's site and pool.
+func (s *PrivateBareMetalInstancesServer) pinNicoHardware(ctx context.Context, candidate *privatev1.BareMetalInstance, instanceType *privatev1.BareMetalInstanceType, subnet *privatev1.Subnet) error {
+	pool := instanceType.GetSpec().GetNicoPool()
+	site := subnet.GetStatus().GetNicoSiteId()
+	if pool == nil && site == "" {
+		return s.pinNicoPlacementTarget(ctx, candidate, instanceType.GetId(), subnet)
+	}
+	if len(candidate.GetSpec().GetNetworkAttachments()) != 1 {
+		return grpcstatus.Error(grpccodes.InvalidArgument, "NICo requires exactly one physical network attachment")
+	}
+	if site == "" || pool.GetSiteId() != site || pool.GetInstanceTypeId() == "" {
+		return grpcstatus.Error(grpccodes.FailedPrecondition, "subnet and hardware offering must be available at the same site")
+	}
+	if candidate.GetStatus() == nil {
+		candidate.SetStatus(&privatev1.BareMetalInstanceStatus{})
+	}
+	candidate.GetStatus().SetPlacementNicoInstanceTypeId(pool.GetInstanceTypeId())
+	candidate.GetStatus().SetPlacementSiteId(site)
+	return nil
 }
 
 // pinNicoPlacementTarget gives dry-run and real Create the same early compatibility
@@ -451,7 +473,7 @@ func (s *PrivateBareMetalInstancesServer) pinNicoPlacementTarget(ctx context.Con
 	if err != nil {
 		return ConvertDAOErrorToGRPC(err, "list", "bare metal placement targets")
 	}
-	if result.GetTotal() > int32(len(result.GetItems())) {
+	if int64(result.GetTotal()) > int64(len(result.GetItems())) {
 		return grpcstatus.Error(grpccodes.FailedPrecondition, "too many placement targets to select safely")
 	}
 	var selected *privatev1.BareMetalPlacementTarget

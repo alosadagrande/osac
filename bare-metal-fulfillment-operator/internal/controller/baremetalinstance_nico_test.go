@@ -221,6 +221,27 @@ operatingSystems:`, 1)
 		Expect(provider.lastExtraVars).To(HaveKeyWithValue("nico_bmaas_instance_type_id", "chosen-pool"))
 	})
 
+	It("launches the fabric-managed pool with its site credential", func() {
+		fresh := reconcile()
+		fresh.Annotations[bareMetalInstanceTypeIDAnnotation] = "gb300"
+		fresh.Annotations["osac.openshift.io/placement-nico-instance-type-id"] = "chosen-pool"
+		fresh.Annotations["osac.openshift.io/placement-site-id"] = "site-a"
+		Expect(k8sClient.Update(ctx, fresh)).To(Succeed())
+		config := strings.Replace(nicoTestBindings, "operatingSystems:", `  - osacTenantID: pilot-tenant
+    osacBareMetalInstanceTypeID: gb300
+    siteID: site-a
+    credentialIDs: [43]
+operatingSystems:`, 1)
+		Expect(os.WriteFile(reconciler.NicoBindingsConfigPath, []byte(config), 0600)).To(Succeed())
+		provider.expectedCredentialIDs = []int{43}
+		reconcile()
+		Expect(provider.lastExtraVars).To(HaveKeyWithValue("nico_bmaas_expected_site_id", "site-a"))
+		Expect(provider.lastExtraVars).To(HaveKeyWithValue("nico_bmaas_instance_type_id", "chosen-pool"))
+		fresh.Annotations["osac.openshift.io/placement-site-id"] = "site-b"
+		_, _, err := reconciler.withNicoCredentials(ctx, fresh)
+		Expect(err).To(MatchError(errNicoSubnetUnbound))
+	})
+
 	It("selects the second tenant credential without changing the BMI contract", func() {
 		// Network attachments are immutable. Create a distinct BMI for the
 		// second tenant instead of changing the first tenant's allocation.

@@ -1,0 +1,10 @@
+---
+name: nico
+title: NICo FNN networking
+description: Manages a NICo FNN VPC and exact IPv4 prefixes at the configured site.
+template_type: network
+fabric_manager: nico
+capabilities:
+  supports_ipv4: true
+  supports_ipv6: false
+  supports_dual_stack: false

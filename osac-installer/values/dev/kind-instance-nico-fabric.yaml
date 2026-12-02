@@ -1,0 +1,10 @@
+# Single-site NICo Fabric Manager. The installer supplies a site-approved
+# default CIDR for tenant onboarding before enabling the network controllers.
+global:
+  networking:
+    fabricManager: nico
+    k8sManager: ""
+operator:
+  controllers:
+    networking: true
+    networkingProvisioning: true

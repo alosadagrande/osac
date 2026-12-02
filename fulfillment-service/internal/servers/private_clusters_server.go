@@ -1141,6 +1141,9 @@ func (s *PrivateClustersServer) validateNetworkAttachmentState(ctx context.Conte
 		}
 		return err
 	}
+	if subnet.GetStatus().GetNicoSiteId() != "" {
+		return grpcstatus.Error(grpccodes.FailedPrecondition, "cluster attachments are unavailable on this bare-metal network")
+	}
 	if err := validateResolvedSubnetReady(subnet, subnetKey, " in spec.network_attachment"); err != nil {
 		return err
 	}

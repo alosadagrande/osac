@@ -104,6 +104,9 @@ type SubnetStatus struct {
 	// +kubebuilder:validation:Optional
 	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type" protobuf:"bytes,1,rep,name=conditions"`
 
+	// Nico records the site and provider identities confirmed by the FNN fabric manager.
+	Nico *NicoNetworkStatus `json:"nico,omitempty"`
+
 	// BackendNetworkID stores provider-specific network identifier
 	// +kubebuilder:validation:Optional
 	BackendNetworkID string `json:"backendNetworkId,omitempty"`

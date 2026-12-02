@@ -52,7 +52,7 @@ Accepts either a string (legacy) or an array of capability tokens.
 {{- if and (not $netExpert) $netrisEnabled (eq $name "netris") }}
 {{- $mgrEnabled = true -}}
 {{- end }}
-{{- if and (not $netExpert) $agentlessStubEnabled (eq $name "agentless_net") }}
+{{- if and (not $netExpert) (or (and $agentlessStubEnabled (eq $name "agentless_net")) (and (eq $fabricManager "nico") (eq $name "nico"))) }}
 {{- $mgrEnabled = true -}}
 {{- end }}
 {{- if $mgrEnabled }}

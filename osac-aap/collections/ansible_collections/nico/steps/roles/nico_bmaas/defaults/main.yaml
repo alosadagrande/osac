@@ -21,6 +21,8 @@ nico_bmaas_vpc_prefix_id: "{{ lookup('ansible.builtin.env', 'NICO_BMAAS_VPC_PREF
 # Opt-in FNN pilot: create or reuse VPC/Prefix from the OSAC network CRs.
 # These nonsecret settings are still supplied by the existing BMI credential;
 # the planned network-fulfillment instance-group contract is separate work.
+nico_bmaas_fabric_managed: "{{ lookup('ansible.builtin.env', 'NICO_BMAAS_FNN_FABRIC_MANAGED') | default('false', true) | bool }}"
+nico_bmaas_resolve_osac_network: "{{ nico_bmaas_fnn_auto_create | bool or nico_bmaas_fabric_managed | bool }}"
 nico_bmaas_fnn_auto_create: "{{ lookup('ansible.builtin.env', 'NICO_BMAAS_FNN_AUTO_CREATE') | default('false', true) | bool }}"
 nico_bmaas_site_id: "{{ lookup('ansible.builtin.env', 'NICO_BMAAS_SITE_ID') }}"
 nico_bmaas_ip_block_id: "{{ lookup('ansible.builtin.env', 'NICO_BMAAS_IP_BLOCK_ID') }}"

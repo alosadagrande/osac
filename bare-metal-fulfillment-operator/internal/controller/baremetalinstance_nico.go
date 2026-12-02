@@ -241,13 +241,17 @@ func (r *BareMetalInstanceReconciler) reconcileNicoBMaaSProvisioning(
 		bmi.Status.Phase = v1alpha1.BareMetalInstancePhaseProgressing
 		return ctrl.Result{RequeueAfter: r.ProvisionPollIntervalDuration}, nil
 	}
-	instanceID, instanceOK := status.ExtraVars["nicoInstanceID"].(string)
-	machineID, machineOK := status.ExtraVars["nicoMachineID"].(string)
-	ipAddress, ipOK := status.ExtraVars["nicoIPAddress"].(string)
-	vpcID, _ := status.ExtraVars["nicoVpcID"].(string)
-	prefixID, _ := status.ExtraVars["nicoVpcPrefixID"].(string)
-	if !instanceOK || instanceID == "" || !machineOK || machineID == "" || !ipOK || ipAddress == "" ||
-		(bmi.Annotations["osac.openshift.io/placement-target-id"] != "" && (vpcID == "" || prefixID == "")) {
+	return r.finishNicoProvision(ctx, bmi, status.ExtraVars)
+}
+
+func (r *BareMetalInstanceReconciler) finishNicoProvision(ctx context.Context, bmi *v1alpha1.BareMetalInstance, artifacts map[string]any) (ctrl.Result, error) {
+	instanceID, _ := artifacts["nicoInstanceID"].(string)
+	machineID, _ := artifacts["nicoMachineID"].(string)
+	ipAddress, _ := artifacts["nicoIPAddress"].(string)
+	vpcID, _ := artifacts["nicoVpcID"].(string)
+	prefixID, _ := artifacts["nicoVpcPrefixID"].(string)
+	if instanceID == "" || machineID == "" || ipAddress == "" ||
+		((bmi.Annotations["osac.openshift.io/placement-target-id"] != "" || bmi.Annotations["osac.openshift.io/placement-nico-instance-type-id"] != "") && (vpcID == "" || prefixID == "")) {
 		bmi.Status.Phase = v1alpha1.BareMetalInstancePhaseFailed
 		bmi.SetStatusCondition(v1alpha1.HostConditionProvisionTemplateComplete, metav1.ConditionFalse,
 			v1alpha1.HostConditionReasonTemplateFailed,

@@ -88,6 +88,9 @@ type VirtualNetworkStatus struct {
 	// +kubebuilder:validation:Optional
 	ProvisioningJobs []JobStatus `json:"provisioningJobs,omitempty"`
 
+	// Nico records the site and provider identities confirmed by the FNN fabric manager.
+	Nico *NicoNetworkStatus `json:"nico,omitempty"`
+
 	// BackendNetworkID stores provider-specific network identifier
 	// +kubebuilder:validation:Optional
 	// +kubebuilder:validation:Type=string
@@ -95,6 +98,16 @@ type VirtualNetworkStatus struct {
 	// Conditions holds an array of metav1.Condition that describe the state of the VirtualNetwork
 	// +kubebuilder:validation:Optional
 	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type" protobuf:"bytes,1,rep,name=conditions"`
+}
+
+// NicoNetworkStatus identifies the provider objects owned by this network at one NICo site.
+type NicoNetworkStatus struct {
+	SiteID       string `json:"siteId"`
+	TenantID     string `json:"tenantId"`
+	VPCID        string `json:"vpcId"`
+	VPCPrefixID  string `json:"vpcPrefixId,omitempty"`
+	IPBlockID    string `json:"ipBlockId,omitempty"`
+	ObservedCIDR string `json:"observedCidr,omitempty"`
 }
 
 // +kubebuilder:object:root=true

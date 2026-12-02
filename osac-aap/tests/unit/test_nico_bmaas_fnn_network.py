@@ -128,9 +128,12 @@ def test_rejects_mismatched_existing_prefix():
     assert [path for path, _ in client.posts] == ["vpc", "vpc-prefix"]
 
 
-def test_instance_create_uses_the_new_exact_prefix():
+@pytest.mark.parametrize("managed", [False, True])
+def test_instance_create_uses_the_new_exact_prefix(managed):
     class InstanceClient(FakeClient):
         def request(self, scope, method, path, body=None):
+            if (method, path) == ("GET", "instance/type/type-id"):
+                return 200, {"siteId": "site-id", "status": "Ready"}
             if (method, path) == ("GET", "operating-system/os-id"):
                 return 200, {
                     "id": "os-id", "status": "Ready", "type": "TemplatedIpxe",
@@ -153,14 +156,55 @@ def test_instance_create_uses_the_new_exact_prefix():
 
     client = InstanceClient(params(
         name="osac-bmi-uid", bmi_uid="bmi-uid", instance_type_id="type-id",
-        target_machine_id="", fnn_auto_create=True, network_virtualization_type="FNN",
+        target_machine_id="", fnn_auto_create=not managed, fnn_managed=managed, network_virtualization_type="FNN",
         operating_system_id="os-id", user_data="", ssh_public_key="",
         phone_home_enabled=True, instance_id="", machine_id="", create_allowed=True))
+
+    if managed:
+        client.params["vpc_id"], client.params["vpc_prefix_id"] = nico.ensure_fnn_network(client)
+        client.posts.clear()
 
     result = nico.ensure_present(client)
 
     assert result["vpc_id"] == client.vpc["id"]
     assert result["vpc_prefix_id"] == "prefix-id"
     assert result["ip_address"] == "10.180.65.5"
-    assert [path for path, _ in client.posts] == ["vpc", "vpc-prefix", "instance"]
-    assert client.posts[2][1]["interfaces"] == [{"isPhysical": True, "vpcPrefixId": "prefix-id"}]
+    assert [path for path, _ in client.posts] == (["instance"] if managed else ["vpc", "vpc-prefix", "instance"])
+    assert client.posts[-1][1]["interfaces"] == [{"isPhysical": True, "vpcPrefixId": "prefix-id"}]
+
+
+def test_fabric_manager_owns_each_resource_lifecycle():
+    from ansible_collections.nico.steps.plugins.modules import fnn_network as manager
+
+    client = FakeClient(params())
+    base_request = client.request
+
+    def request(scope, method, path, body=None):
+        if method == "DELETE" and path == "vpc-prefix/prefix-id":
+            client.prefix = None
+            return 204, None
+        if method == "DELETE" and path == f"vpc/{client.vpc['id']}":
+            assert client.prefix is None
+            client.vpc = None
+            return 204, None
+        return base_request(scope, method, path, body)
+
+    client.request = request
+    with pytest.raises(nico.NicoError, match="parent NICo VPC is absent"):
+        manager.reconcile(client, "Subnet", "present", {})
+    assert client.posts == []
+    vpc = manager.reconcile(client, "VirtualNetwork", "present", {})
+    assert client.prefix is None
+    subnet = manager.reconcile(client, "Subnet", "present", {})
+    assert subnet["vpcId"] == vpc["vpcId"]
+    assert subnet["observedCidr"] == client.params["osac_subnet_cidr"]
+    assert manager.reconcile(client, "Subnet", "present", subnet) == subnet
+    assert len(client.posts) == 2
+    with pytest.raises(nico.NicoError, match="saved network identity"):
+        manager.reconcile(client, "Subnet", "absent", dict(subnet, siteId="another-site"))
+    manager.reconcile(client, "Subnet", "absent", subnet)
+    manager.reconcile(client, "Subnet", "absent", subnet)
+    assert client.vpc
+    manager.reconcile(client, "VirtualNetwork", "absent", vpc)
+    manager.reconcile(client, "VirtualNetwork", "absent", vpc)
+    assert client.vpc is None

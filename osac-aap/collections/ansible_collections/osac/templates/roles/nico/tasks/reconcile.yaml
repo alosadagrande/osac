@@ -1,0 +1,59 @@
+---
+- name: Read the current network resource
+  kubernetes.core.k8s_info:
+    api_version: osac.openshift.io/v1alpha1
+    kind: "{{ nico_kind }}"
+    namespace: "{{ nico_resource.metadata.namespace }}"
+    name: "{{ nico_resource.metadata.name }}"
+  register: nico_live
+
+- name: Identify the provider scope used for retries and cleanup
+  ansible.builtin.set_fact:
+    nico_scope: "{{ [lookup('env', 'NICO_BMAAS_API_URL'), lookup('env', 'NICO_BMAAS_TENANT_ORG'), lookup('env', 'NICO_BMAAS_TENANT_ID'), lookup('env', 'NICO_BMAAS_SITE_ID'), lookup('env', 'NICO_BMAAS_IP_BLOCK_ID')] | join('|') }}"
+
+- name: Check resource identity and existing scope
+  ansible.builtin.assert:
+    that:
+      - nico_live.resources | length == 1
+      - nico_live.resources[0].metadata.uid == nico_resource.metadata.uid
+      - >-
+        nico_state == 'present' or not nico_live.resources[0].status.nico | default({}) or
+        'osac.openshift.io/nico-provider-scope' in nico_live.resources[0].metadata.annotations
+      - nico_state == 'absent' or not nico_live.resources[0].metadata.deletionTimestamp | default('')
+      - nico_live.resources[0].metadata.annotations.get('osac.openshift.io/nico-provider-scope', nico_scope) == nico_scope
+      - nico_live.resources[0].metadata.annotations['osac.openshift.io/tenant'] == lookup('env', 'NICO_BMAAS_OSAC_TENANT_ID')
+      - "'' not in nico_scope.split('|')"
+    fail_msg: The NICo resource identity or configured provider scope changed
+
+- name: Persist provider scope before the first provider write
+  kubernetes.core.k8s_json_patch:
+    api_version: osac.openshift.io/v1alpha1
+    kind: "{{ nico_kind }}"
+    namespace: "{{ nico_resource.metadata.namespace }}"
+    name: "{{ nico_resource.metadata.name }}"
+    patch:
+      - {op: test, path: /metadata/resourceVersion, value: "{{ nico_live.resources[0].metadata.resourceVersion }}"}
+      - {op: add, path: /metadata/annotations/osac.openshift.io~1nico-provider-scope, value: "{{ nico_scope }}"}
+  when:
+    - nico_state == 'present'
+    - "'osac.openshift.io/nico-provider-scope' not in nico_live.resources[0].metadata.annotations"
+
+- name: Ensure the provider object reaches its requested state
+  nico.steps.fnn_network:
+    resource: "{{ nico_live.resources[0] }}"
+    kind: "{{ nico_kind }}"
+    state: "{{ nico_state }}"
+  register: nico_result
+  when: nico_state == 'present' or 'osac.openshift.io/nico-provider-scope' in nico_live.resources[0].metadata.annotations
+
+- name: Publish the provider identity for the operator
+  ansible.builtin.set_stats:
+    data:
+      nico_site_id: "{{ nico_result.network.siteId }}"
+      nico_tenant_id: "{{ nico_result.network.tenantId }}"
+      vpc_id: "{{ nico_result.network.vpcId }}"
+      vpc_prefix_id: "{{ nico_result.network.vpcPrefixId | default('') }}"
+      ip_block_id: "{{ nico_result.network.ipBlockId | default('') }}"
+      observed_cidr: "{{ nico_result.network.observedCidr | default('') }}"
+    per_host: false
+  when: nico_state == 'present'

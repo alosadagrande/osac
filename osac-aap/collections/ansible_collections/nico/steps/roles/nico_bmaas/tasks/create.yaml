@@ -26,18 +26,28 @@
         fail_msg: NICo placement or network intent is missing or differs from provider configuration
       when: (bare_metal_instance.metadata.annotations | default({})).get('osac.openshift.io/placement-target-id', '') | length > 0
 
+    - name: Require fabric-manager credentials for a site-pinned offer
+      ansible.builtin.assert:
+        that:
+          - nico_bmaas_fabric_managed | bool
+          - not (nico_bmaas_fnn_auto_create | bool)
+        fail_msg: This hardware offering requires a fabric-managed network
+      when:
+        - nico_bmaas_expected_site_id | default('') | length > 0
+        - (bare_metal_instance.metadata.annotations | default({})).get('osac.openshift.io/placement-target-id', '') == ''
+
     - name: Reject SecurityGroups that the FNN pilot cannot enforce
       ansible.builtin.assert:
         that:
           - nico_bmaas_allow_unenforced_security_groups | bool or (bare_metal_instance.spec.networkAttachments[0].securityGroupRefs | default([]) | length == 0)
         fail_msg: SecurityGroup rules cannot yet be enforced on this bare-metal capacity; pilot override is required
-      when: nico_bmaas_fnn_auto_create | bool
+      when: nico_bmaas_resolve_osac_network | bool
 
     - name: Explain the pilot SecurityGroup override
       ansible.builtin.debug:
         msg: SecurityGroup references are accepted for this isolated pilot but are not enforced by NICo
       when:
-        - nico_bmaas_fnn_auto_create | bool
+        - nico_bmaas_resolve_osac_network | bool
         - nico_bmaas_allow_unenforced_security_groups | bool
         - bare_metal_instance.spec.networkAttachments[0].securityGroupRefs | default([]) | length > 0
 
@@ -49,7 +59,7 @@
         label_selectors:
           - "osac.openshift.io/subnet-uuid={{ nico_bmaas_osac_subnet_id }}"
       register: nico_bmaas_osac_subnet
-      when: nico_bmaas_fnn_auto_create | bool
+      when: nico_bmaas_resolve_osac_network | bool
 
     - name: Verify the OSAC Subnet owner and parent network
       ansible.builtin.assert:
@@ -61,7 +71,7 @@
           - nico_bmaas_osac_subnet.resources[0].spec.ipv4Cidr | default('') | length > 0
           - nico_bmaas_osac_subnet.resources[0].status.phase | default('') == 'Ready'
         fail_msg: Referenced OSAC Subnet is missing, not Ready, or owned by another tenant
-      when: nico_bmaas_fnn_auto_create | bool
+      when: nico_bmaas_resolve_osac_network | bool
 
     - name: Read the parent OSAC VirtualNetwork
       kubernetes.core.k8s_info:
@@ -71,7 +81,7 @@
         label_selectors:
           - "osac.openshift.io/virtualnetwork-uuid={{ nico_bmaas_osac_subnet.resources[0].spec.virtualNetwork }}"
       register: nico_bmaas_osac_vpc
-      when: nico_bmaas_fnn_auto_create | bool
+      when: nico_bmaas_resolve_osac_network | bool
 
     - name: Verify the OSAC VirtualNetwork owner
       ansible.builtin.assert:
@@ -83,7 +93,25 @@
           - (nico_bmaas_osac_vpc.resources[0].metadata.annotations | default({})).get('osac.openshift.io/tenant', '') == nico_bmaas_osac_tenant_id
           - nico_bmaas_osac_vpc.resources[0].status.phase | default('') == 'Ready'
         fail_msg: Parent OSAC VirtualNetwork is missing, not Ready, or owned by another tenant
-      when: nico_bmaas_fnn_auto_create | bool
+      when: nico_bmaas_resolve_osac_network | bool
+
+    - name: Verify the pinned hardware site and the live FNN network identities
+      ansible.builtin.assert:
+        that:
+          - not (nico_bmaas_fnn_auto_create | bool)
+          - (bare_metal_instance.metadata.annotations | default({})).get('osac.openshift.io/placement-target-id', '') == ''
+          - nico_bmaas_instance_type_id | length > 0
+          - nico_bmaas_target_machine_id | length == 0
+          - nico_bmaas_expected_site_id == nico_bmaas_site_id
+          - nico_bmaas_osac_subnet.resources[0].status.nico.siteId == nico_bmaas_expected_site_id
+          - nico_bmaas_osac_subnet.resources[0].status.nico.tenantId == nico_bmaas_tenant_id
+          - nico_bmaas_osac_subnet.resources[0].status.nico.ipBlockId == nico_bmaas_ip_block_id
+          - nico_bmaas_osac_subnet.resources[0].status.nico.observedCidr == nico_bmaas_osac_subnet.resources[0].spec.ipv4Cidr
+          - nico_bmaas_osac_subnet.resources[0].status.nico.vpcPrefixId | length > 0
+          - nico_bmaas_osac_vpc.resources[0].status.nico.vpcId == nico_bmaas_osac_subnet.resources[0].status.nico.vpcId
+          - nico_bmaas_osac_vpc.resources[0].status.nico.siteId == nico_bmaas_expected_site_id
+        fail_msg: Ready network objects and hardware offering must belong to the same NICo site and tenant
+      when: nico_bmaas_fabric_managed | bool
 
     - name: Read the tenant SSH key and user data reference from the BMI template parameters
       ansible.builtin.set_fact:
@@ -139,18 +167,19 @@
         machine_id: "{{ (bare_metal_instance.status | default({})).get('nicoMachineID', '') }}"
         create_allowed: "{{ nico_bmaas_create_allowed }}"
         name: "osac-{{ bare_metal_instance.metadata.uid }}"
-        vpc_id: "{{ nico_bmaas_vpc_id }}"
+        vpc_id: "{{ nico_bmaas_osac_vpc.resources[0].status.nico.vpcId if (nico_bmaas_fabric_managed | bool) else nico_bmaas_vpc_id }}"
         instance_type_id: "{{ nico_bmaas_instance_type_id }}"
         target_machine_id: "{{ nico_bmaas_target_machine_id }}"
         subnet_id: "{{ nico_bmaas_subnet_id }}"
-        vpc_prefix_id: "{{ nico_bmaas_vpc_prefix_id }}"
-        fnn_auto_create: "{{ nico_bmaas_fnn_auto_create }}"
+        vpc_prefix_id: "{{ nico_bmaas_osac_subnet.resources[0].status.nico.vpcPrefixId if (nico_bmaas_fabric_managed | bool) else nico_bmaas_vpc_prefix_id }}"
+        fnn_auto_create: "{{ nico_bmaas_fnn_auto_create | bool }}"
+        fnn_managed: "{{ (nico_bmaas_fabric_managed | bool) }}"
         osac_tenant_id: "{{ nico_bmaas_osac_tenant_id }}"
         osac_virtual_network_id: >-
           {{ nico_bmaas_osac_vpc.resources[0].metadata.labels['osac.openshift.io/virtualnetwork-uuid']
-             if nico_bmaas_fnn_auto_create | bool else '' }}
+             if nico_bmaas_resolve_osac_network | bool else '' }}
         osac_subnet_id: "{{ nico_bmaas_osac_subnet_id }}"
-        osac_subnet_cidr: "{{ nico_bmaas_osac_subnet.resources[0].spec.ipv4Cidr if nico_bmaas_fnn_auto_create | bool else '' }}"
+        osac_subnet_cidr: "{{ nico_bmaas_osac_subnet.resources[0].spec.ipv4Cidr if nico_bmaas_resolve_osac_network | bool else '' }}"
         site_id: "{{ nico_bmaas_site_id }}"
         ip_block_id: "{{ nico_bmaas_ip_block_id }}"
         routing_profile: "{{ nico_bmaas_routing_profile }}"

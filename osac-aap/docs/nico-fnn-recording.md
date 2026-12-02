@@ -1,5 +1,7 @@
 # One tenant network, from OSAC to a GB300
 
+This document describes the previous placement-target pilot. For the current deployment, use the [NICo fabric manager Launchpad demo](nico-fnn-fabric-manager-demo.md).
+
 **Opening narration.** “As an OSAC tenant, I can request VMs, Kubernetes clusters, and bare-metal nodes, including a GB300. I want to define my workload network once and choose the subnet when I request a service. I'll start by creating that network in OSAC. Then I'll request a GB300 and log in to the address it gets on my subnet.”
 
 ## Before recording

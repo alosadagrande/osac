@@ -14,6 +14,16 @@ spec.loader.exec_module(pilot)
 
 
 class PilotBindingTests(unittest.TestCase):
+    def test_fabric_binding_selects_credentials_by_offering_and_site(self):
+        with patch.object(pilot, "k8s_object", return_value=None), patch.object(pilot, "kubectl") as kube:
+            pilot.configure_binding([3, 5], fabric=True)
+            created = json.loads(kube.call_args.kwargs["input_text"])
+            config = yaml.safe_load(created["data"]["bindings.yaml"])
+            self.assertEqual(config["bindings"], [{
+                "osacTenantID": "tenant1", "osacBareMetalInstanceTypeID": "nico-gb300-nvl72",
+                "siteID": "d88d241d-a727-49c9-9fbb-521595a4eaa5", "credentialIDs": [3, 5],
+            }])
+
     def test_existing_binding_upgrades_once_and_preserves_other_entries(self):
         legacy = {"osacTenantID": "tenant1", "osacSubnetID": "01a21a44-015e-7849-9e5a-634c000d0d48",
                   "credentialIDs": [3, 4]}

@@ -1,0 +1,7 @@
+---
+- name: Reconcile the NICo Subnet
+  ansible.builtin.include_tasks: reconcile.yaml
+  vars:
+    nico_resource: "{{ subnet }}"
+    nico_kind: Subnet
+    nico_state: present

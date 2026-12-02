@@ -67,9 +67,13 @@ func NewSubnetFeedbackReconciler(hubClient clnt.Client, grpcConn grpc.ClientConn
 			return subnet, nil
 		},
 		Save: func(ctx context.Context, remote *privatev1.Subnet) error {
+			paths := []string{feedbackStatusStatePath, feedbackStatusMessagePath}
+			if remote.GetStatus().GetNicoSiteId() != "" {
+				paths = append(paths, "status.nico_site_id")
+			}
 			_, err := subnetsClient.Update(ctx, privatev1.SubnetsUpdateRequest_builder{
 				Object:     remote,
-				UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{feedbackStatusStatePath, feedbackStatusMessagePath}},
+				UpdateMask: &fieldmaskpb.FieldMask{Paths: paths},
 			}.Build())
 			return err
 		},
@@ -135,6 +139,10 @@ func syncSubnetPhase(ctx context.Context, obj *v1alpha1.Subnet, remote *privatev
 }
 
 func syncSubnetBackendNetworkID(obj *v1alpha1.Subnet, remote *privatev1.Subnet) {
+	if obj.Status.Nico != nil {
+		remote.GetStatus().SetNicoSiteId(obj.Status.Nico.SiteID)
+		return
+	}
 	if obj.Status.BackendNetworkID != "" {
 		remote.GetStatus().SetMessage(sanitizeFeedbackText(obj.Status.BackendNetworkID))
 	}

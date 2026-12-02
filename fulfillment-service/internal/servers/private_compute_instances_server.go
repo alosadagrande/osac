@@ -1307,6 +1307,9 @@ func (s *PrivateComputeInstancesServer) validateNetworkReferencesState(
 		if err := validateResolvedSubnetReady(subnet, subnetKey, source); err != nil {
 			return err
 		}
+		if subnet.GetStatus().GetNicoSiteId() != "" {
+			return grpcstatus.Error(grpccodes.FailedPrecondition, "VM attachments are unavailable on this bare-metal network")
+		}
 		if err := s.validateNetworkClassSupportsVM(ctx, vm.GetMetadata(), subnet); err != nil {
 			return err
 		}

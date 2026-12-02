@@ -1,0 +1,4 @@
+---
+- name: Complete removal of the pilot SecurityGroup
+  ansible.builtin.debug:
+    msg: The unenforced pilot SecurityGroup has no provider object to release.

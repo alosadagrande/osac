@@ -421,6 +421,31 @@ var _ = Describe("VirtualNetworkReconciler", func() {
 			Expect(vnet.Status.BackendNetworkID).To(Equal(string(vnet.UID)))
 		})
 
+		DescribeTable("records NICo identity before reporting Ready", func(site string, expected osacv1alpha1.VirtualNetworkPhaseType) {
+			vnet.Annotations = map[string]string{osacImplementationStrategyAnnotation: "nico"}
+			vnet.Status.ProvisioningJobs = []osacv1alpha1.JobStatus{{
+				JobID: "nico-job", Type: osacv1alpha1.JobTypeProvision,
+				State: osacv1alpha1.JobStateRunning, ConfigVersion: testConfigVersion,
+			}}
+			mockProvider.getProvisionStatusFunc = func(_ context.Context, _ client.Object, id string) (provisioning.ProvisionStatus, error) {
+				return provisioning.ProvisionStatus{JobID: id, State: osacv1alpha1.JobStateSucceeded,
+					Outputs: map[string]any{"nico_site_id": site, "nico_tenant_id": "tenant", "vpc_id": "vpc"}}, nil
+			}
+			_, err := reconciler.handleProvisioning(ctx, vnet)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(vnet.Status.Phase).To(Equal(expected))
+			if site != "" {
+				Expect(vnet.Status.Nico.SiteID).To(Equal(site))
+				Expect(vnet.Status.BackendNetworkID).To(Equal("vpc"))
+			} else {
+				Expect(vnet.Status.Nico).To(BeNil())
+				Expect(vnet.Status.ProvisioningJobs[0].State).To(Equal(osacv1alpha1.JobStateFailed))
+			}
+		},
+			Entry("requires site, tenant and VPC", "", osacv1alpha1.VirtualNetworkPhaseFailed),
+			Entry("saves the NICo VPC", "site-a", osacv1alpha1.VirtualNetworkPhaseReady),
+		)
+
 		It("should fail Netris provisioning when the backend VPC ID is missing", func() {
 			vnet.Annotations = map[string]string{osacImplementationStrategyAnnotation: "netris"}
 			vnet.Status.ProvisioningJobs = []osacv1alpha1.JobStatus{{

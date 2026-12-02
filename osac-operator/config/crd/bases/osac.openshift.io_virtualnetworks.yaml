@@ -162,6 +162,27 @@ spec:
                 description: DesiredConfigVersion is a hash of the spec, used to detect
                   spec changes and control retry behavior.
                 type: string
+              nico:
+                description: Nico records the site and provider identities confirmed
+                  by the FNN fabric manager.
+                properties:
+                  ipBlockId:
+                    type: string
+                  observedCidr:
+                    type: string
+                  siteId:
+                    type: string
+                  tenantId:
+                    type: string
+                  vpcId:
+                    type: string
+                  vpcPrefixId:
+                    type: string
+                required:
+                - siteId
+                - tenantId
+                - vpcId
+                type: object
               phase:
                 allOf:
                 - enum:

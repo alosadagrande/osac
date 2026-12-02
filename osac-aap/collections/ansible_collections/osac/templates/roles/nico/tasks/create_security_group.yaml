@@ -1,0 +1,15 @@
+---
+- name: Require explicit consent for the isolated pilot's unenforced SecurityGroup
+  ansible.builtin.assert:
+    that:
+      - lookup('env', 'NICO_BMAAS_PILOT_ALLOW_UNENFORCED_SECURITY_GROUPS') | bool
+      - security_group.metadata.annotations['osac.openshift.io/tenant'] == lookup('env', 'NICO_BMAAS_OSAC_TENANT_ID')
+    success_msg: Isolated pilot override active. NICo does not enforce these rules.
+    fail_msg: SecurityGroup enforcement is unavailable for NICo FNN.
+
+- name: Publish the pilot SecurityGroup enforcement condition
+  ansible.builtin.set_stats:
+    data:
+      osac_noop: true
+      osac_noop_message: The isolated NICo pilot accepts this group without enforcing its rules.
+    per_host: false

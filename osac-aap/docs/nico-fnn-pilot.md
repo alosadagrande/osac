@@ -1,5 +1,7 @@
 # NICo FNN network realization pilot
 
+This document describes the previous placement-target pilot. For the current deployment, use the [NICo fabric manager Launchpad demo](nico-fnn-fabric-manager-demo.md).
+
 For a narrated walkthrough on the deployed Launchpad VM, follow the [recording script](nico-fnn-recording.md).
 
 This branch extends the existing NICo BareMetalInstance pilot. When enabled for

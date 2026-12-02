@@ -136,6 +136,9 @@ message SubnetStatus {
   // The fulfillment-service controller randomly selects a hub from available hubs and stores the hub ID here.
   // This tracks which hub cluster the Subnet CR is deployed to for reconciliation and cleanup.
   string hub = 3 [(cleanapi.field).private = true];
+
+  // Site confirmed by the NICo fabric manager when it reserved the prefix.
+  string nico_site_id = 4 [(cleanapi.field).private = true];
 }
 
 // Lifecycle states for Subnet resources.

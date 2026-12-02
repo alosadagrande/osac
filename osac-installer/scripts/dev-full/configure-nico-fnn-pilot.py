@@ -52,7 +52,7 @@ def ensure_k8s_object(obj, expected_content):
     print(f"{obj['kind']}/{obj['metadata']['name']}: created")
 
 
-def configure_binding(credential_ids):
+def configure_binding(credential_ids, fabric=False):
     name = "osac-nico-tenant-bindings"
     current = k8s_object("configmap", name)
     document = {"version": 2, "bindings": [], "operatingSystems": []}
@@ -68,14 +68,15 @@ def configure_binding(credential_ids):
         "siteID": "d88d241d-a727-49c9-9fbb-521595a4eaa5",
         "credentialIDs": credential_ids,
     }
+    if fabric:
+        row = {"osacTenantID": "tenant1", "osacBareMetalInstanceTypeID": "nico-gb300-nvl72",
+               "siteID": row["siteID"], "credentialIDs": credential_ids}
+    key = "osacBareMetalInstanceTypeID" if fabric else "placementTargetID"
     rows = document["bindings"]
-    # Keep legacy credentials addressable for BMIs admitted before pool IDs were pinned.
     matches = [i for i, item in enumerate(rows)
-               if item["osacTenantID"] == row["osacTenantID"] and
-               item.get("placementTargetID") == row["placementTargetID"] and
-               not item.get("osacBareMetalInstanceTypeID") and not item.get("osacSubnetID")]
+               if item["osacTenantID"] == row["osacTenantID"] and item.get(key) == row[key]]
     if len(matches) > 1:
-        raise RuntimeError("ambiguous pilot target binding")
+        raise RuntimeError("ambiguous NICo credential binding")
     if matches:
         rows[matches[0]] = row
     else:
@@ -171,6 +172,9 @@ def main():
         if not kube_credential or kube_credential.get("organization") != organization:
             raise RuntimeError("AWX kind-cluster Kubernetes credential was not found in the pilot organization")
 
+        fabric = os.environ.get("NICO_PILOT_FABRIC_MANAGER") == "nico"
+        type_name = CREDENTIAL_TYPE_NAME + (" Fabric Manager" if fabric else "")
+        credential_name = CREDENTIAL_NAME + (" Fabric Manager" if fabric else "")
         environment = {
             "SSL_CERT_FILE": "{{ tower.filename }}",
             "NICO_BMAAS_API_URL": "https://nico-rest-api-nico-rest.apps.nico-hub.nvidialaunchpad.internal",
@@ -180,7 +184,7 @@ def main():
             "NICO_BMAAS_TENANT_ID": "284a8abb-f12f-45b8-b124-4207c35cefb8",
             "NICO_BMAAS_OSAC_TENANT_ID": "tenant1",
             "NICO_BMAAS_NETWORK_VIRTUALIZATION_TYPE": "FNN",
-            "NICO_BMAAS_FNN_AUTO_CREATE": "true",
+            "NICO_BMAAS_FNN_AUTO_CREATE": "false" if fabric else "true",
             "NICO_BMAAS_SITE_ID": "d88d241d-a727-49c9-9fbb-521595a4eaa5",
             "NICO_BMAAS_IP_BLOCK_ID": "1adb7f5b-8b3e-4ff3-be0d-96bd99b2dab5",
             "NICO_BMAAS_ROUTING_PROFILE": "external",
@@ -190,8 +194,10 @@ def main():
             "NICO_BMAAS_TENANT_CLIENT_SECRET": "{{ client_secret }}",
             "NICO_BMAAS_PROVIDER_CLIENT_SECRET": "{{ client_secret }}",
         }
+        if fabric:
+            environment["NICO_BMAAS_FNN_FABRIC_MANAGED"] = "true"
         type_body = {
-            "name": CREDENTIAL_TYPE_NAME,
+            "name": type_name,
             "kind": "cloud",
             "inputs": {
                 "fields": [
@@ -202,7 +208,7 @@ def main():
             },
             "injectors": {"file": {"template": "{{ ca_bundle }}"}, "env": environment},
         }
-        credential_type = unique_result("/credential_types/", CREDENTIAL_TYPE_NAME)
+        credential_type = unique_result("/credential_types/", type_name)
         if credential_type:
             if credential_type.get("injectors") != type_body["injectors"]:
                 raise RuntimeError("existing NICo AWX credential type has different injectors")
@@ -210,12 +216,12 @@ def main():
             credential_type = awx("POST", "/credential_types/", type_body)
 
         credential_body = {
-            "name": CREDENTIAL_NAME,
+            "name": credential_name,
             "organization": organization,
             "credential_type": credential_type["id"],
             "inputs": {"client_secret": client_secret, "ca_bundle": ca_bundle},
         }
-        credential = unique_result("/credentials/", CREDENTIAL_NAME)
+        credential = unique_result("/credentials/", credential_name)
         if credential and (credential.get("credential_type") != credential_type["id"] or
                            credential.get("organization") != organization):
             raise RuntimeError("existing NICo AWX credential has a different type or organization")
@@ -224,7 +230,19 @@ def main():
         else:
             credential = awx("POST", "/credentials/", credential_body)
 
-        configure_binding([kube_credential["id"], credential["id"]])
+        if fabric:
+            for resource in ("virtual-network", "subnet", "security-group"):
+                for action in ("create", "delete"):
+                    name = f"osac-{action}-{resource}"
+                    template = unique_result("/job_templates/", name)
+                    if not template or template["project"] != project["id"]:
+                        raise RuntimeError(f"expected network job template {name} in the pilot project")
+                    association = f"/job_templates/{template['id']}/credentials/"
+                    current_ids = {item["id"] for item in awx("GET", association)["results"]}
+                    for cred_id in (kube_credential["id"], credential["id"]):
+                        if cred_id not in current_ids:
+                            awx("POST", association, {"id": cred_id})
+        configure_binding([kube_credential["id"], credential["id"]], fabric=fabric)
         for name, filename, content in (
             ("osac-inventory-config-nico-pilot", "inventory.yaml",
              "name: nico-inventory\ntype: nico\nhostClass: nico\noptions: {}\n"),
@@ -243,7 +261,7 @@ def main():
             "kubernetesCredentialId": kube_credential["id"],
             "nicoCredentialTypeId": credential_type["id"],
             "nicoCredentialId": credential["id"],
-            "placementTargetId": "nico-gb300-fnn-nvl72",
+            **({"fabricManager": "nico"} if fabric else {"placementTargetId": "nico-gb300-fnn-nvl72"}),
             "diskImageId": DISK_IMAGE_ID,
             "nicoOperatingSystemId": OPERATING_SYSTEM_ID,
         }, indent=2))

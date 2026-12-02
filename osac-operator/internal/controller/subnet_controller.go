@@ -780,6 +780,22 @@ func (r *SubnetReconciler) handleProvisioning(ctx context.Context, subnet *v1alp
 			OnOutputError: onFailedFor(fabricName),
 			OnSuccess:     onSuccess,
 		}
+		if fabricTarget.Manager.Name == "nico" {
+			fabricCallbacks.OnSuccess = func(status provisioning.ProvisionStatus) {
+				network := nicoNetworkStatus(status)
+				if network.SiteID == "" || network.TenantID == "" || network.VPCID == "" ||
+					network.VPCPrefixID == "" || network.IPBlockID == "" || network.ObservedCIDR != subnet.Spec.IPv4CIDR {
+					message := "NICo job returned incomplete or mismatched Prefix identity"
+					job := provisioning.FindLatestJobByTypeAndTarget(subnet.Status.ProvisioningJobs, v1alpha1.JobTypeProvision, fabricName)
+					markInvalidNetworkJob(job, subnet.Status.DesiredConfigVersion, message)
+					onFailedFor(fabricName)(message)
+					return
+				}
+				subnet.Status.Nico = network
+				subnet.Status.BackendNetworkID = network.VPCPrefixID
+				onSuccess(status)
+			}
+		}
 		fabricProvider := provisioning.ProvisioningProvider(newDispatchTargetProvider(r.ProvisioningProvider, fabricTarget.Manager.Name))
 		if k8sTarget != nil {
 			fabricCallbacks.OnSuccessWithExtraVars = func(provisioning.ProvisionStatusWithExtraVars) error { return nil }
