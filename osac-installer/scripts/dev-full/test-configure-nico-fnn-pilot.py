@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the Launchpad binding upgrade using the old subnet-scoped configuration."""
+"""Exercise the Launchpad binding for the NICo fabric manager pilot."""
 import importlib.util
 import json
 from pathlib import Path
@@ -16,7 +16,7 @@ spec.loader.exec_module(pilot)
 class PilotBindingTests(unittest.TestCase):
     def test_fabric_binding_selects_credentials_by_offering_and_site(self):
         with patch.object(pilot, "k8s_object", return_value=None), patch.object(pilot, "kubectl") as kube:
-            pilot.configure_binding([3, 5], fabric=True)
+            pilot.configure_binding([3, 5])
             created = json.loads(kube.call_args.kwargs["input_text"])
             config = yaml.safe_load(created["data"]["bindings.yaml"])
             self.assertEqual(config["bindings"], [{
@@ -39,11 +39,11 @@ class PilotBindingTests(unittest.TestCase):
             updated = yaml.safe_load(cm["data"]["bindings.yaml"])
             old, preserved, binding = updated["bindings"]
             self.assertEqual(old, legacy)
-            self.assertNotIn("osacBareMetalInstanceTypeID", binding)
             self.assertEqual(preserved, other)
             self.assertIn(other_os, updated["operatingSystems"])
             self.assertNotIn("osacSubnetID", binding)
-            self.assertEqual(binding["placementTargetID"], "nico-gb300-fnn-nvl72")
+            self.assertNotIn("placementTargetID", binding)
+            self.assertEqual(binding["osacBareMetalInstanceTypeID"], "nico-gb300-nvl72")
             self.assertEqual(binding["credentialIDs"], [3, 5])
             pilot.configure_binding([3, 5])
             kube.assert_called_once()

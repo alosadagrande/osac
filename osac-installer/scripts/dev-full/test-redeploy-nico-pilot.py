@@ -35,13 +35,14 @@ esac
             "kubectl": """#!/bin/sh
 echo "kubectl $*" >> "$CALLS"
 if [ "$1" = config ]; then echo "$FAKE_CONTEXT"; exit 0; fi
-if [ "$FAIL_BINDING" = yes ] && [ "$4" = configmap ]; then exit 1; fi
+""",
+            "helm": """#!/bin/sh
+echo "helm $*" >> "$CALLS"
 case "$*" in
-  *'get deployment bmf-operator-controller-manager -o jsonpath={.spec.replicas}'*)
-    echo "$FAKE_BMF_REPLICAS" ;;
+  *' list '*) echo "$FAKE_RELEASES" ;;
+  *'get values'*) echo "$FAKE_VALUES" ;;
 esac
 """,
-            "helm": "#!/bin/sh\necho \"helm $*\" >> \"$CALLS\"\n",
             "make": "#!/bin/sh\necho \"make $*\" >> \"$CALLS\"\n",
             "docker": "#!/bin/sh\necho \"docker $*\" >> \"$CALLS\"\n",
         }
@@ -50,20 +51,34 @@ esac
             path.write_text(content)
             path.chmod(0o755)
 
+        pilot_dir = self.root / ".local/share/nico-pilot"
+        pilot_dir.mkdir(parents=True)
+        for name in ("ca-bundle.crt", "ncx-service-secret.txt"):
+            (pilot_dir / name).write_text("fixture")
+        # Preserve the real Bash and Python interpreters for the installer and
+        # CIDR validation. Record the two cluster-facing configuration steps.
+        (self.bin / "bash").write_text("""#!/bin/sh
+case "$1" in *seed-nico-bmi-pilot.sh) echo seed >> "$CALLS" ;; *) exec /bin/bash "$@" ;; esac
+""")
+        (self.bin / "python3").write_text("""#!/bin/sh
+case "$1" in *configure-nico-fnn-pilot.py) echo credentials >> "$CALLS" ;; *) exec /usr/bin/python3 "$@" ;; esac
+""")
+        for name in ("bash", "python3"):
+            (self.bin / name).chmod(0o755)
+
         self.env = os.environ.copy()
         self.env.update(
             PATH=f"{self.bin}:{self.env['PATH']}",
             CALLS=str(self.calls),
+            HOME=str(self.root),
             KUBECONFIG=str(kubeconfig),
             NS="osac",
             KIND_CLUSTER_NAME="osac-dev",
             NICO_PILOT_GITHUB_REPO="vladikr/osac",
             NICO_PILOT_BRANCH="osac-7351-nico-fnn-pilot",
             NICO_PILOT_CONTAINER_TOOL="docker",
-            NICO_PILOT_ENABLE_BMF="no",
             FAKE_CONTEXT="kind-osac-dev",
-            FAKE_BMF_REPLICAS="0",
-            FAIL_BINDING="no",
+            FAKE_RELEASES="[]",
         )
 
     def run_script(self):
@@ -78,24 +93,7 @@ esac
     def calls_text(self):
         return self.calls.read_text()
 
-    def test_fresh_fabric_install_enables_controllers_after_credentials(self):
-        pilot_dir = self.root / ".local/share/nico-pilot"
-        pilot_dir.mkdir(parents=True)
-        for name in ("ca-bundle.crt", "ncx-service-secret.txt"):
-            (pilot_dir / name).write_text("fixture")
-        self.env.update(HOME=str(self.root), NICO_PILOT_FABRIC_MANAGER="nico",
-                        NICO_PILOT_ENABLE_BMF="yes", NICO_PILOT_DEFAULT_CIDR="10.181.0.64/28")
-        (self.bin / "helm").write_text("#!/bin/sh\necho '[]'\n")
-        # Preserve the real Bash and Python interpreters for the installer and
-        # CIDR validation. Record the two cluster-facing configuration steps.
-        (self.bin / "bash").write_text("""#!/bin/sh
-case "$1" in *seed-nico-bmi-pilot.sh) echo seed >> "$CALLS" ;; *) exec /bin/bash "$@" ;; esac
-""")
-        (self.bin / "bash").chmod(0o755)
-        (self.bin / "python3").write_text("""#!/bin/sh
-case "$1" in *configure-nico-fnn-pilot.py) echo credentials >> "$CALLS" ;; *) exec /usr/bin/python3 "$@" ;; esac
-""")
-        (self.bin / "python3").chmod(0o755)
+    def test_fresh_install_enables_controllers_after_credentials(self):
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.calls_text().splitlines()
@@ -105,10 +103,50 @@ case "$1" in *configure-nico-fnn-pilot.py) echo credentials >> "$CALLS" ;; *) ex
         self.assertIn("operator.controllers.networking=false", calls[stage])
         self.assertIn("--set bmf.replicaCount=0", calls[stage])
         self.assertIn("kind-instance-nico-fabric.yaml", calls[activate])
-        self.assertIn("subnetIPv4CIDR=10.181.0.64/28", calls[activate])
+        self.assertIn("-f values/dev/kind-instance-nico-pilot.yaml --set bmf.replicaCount=1", calls[activate])
+        self.assertIn("virtualNetworkIPv4CIDR=10.182.0.0/24", calls[activate])
+        self.assertIn("subnetIPv4CIDR=10.182.0.0/24", calls[activate])
+        self.assertNotIn("awx.project.", calls[activate])
         self.assertLess(stage, next(i for i, line in enumerate(calls) if "install-devstack " in line))
         self.assertLess(calls.index("seed"), calls.index("credentials"))
         self.assertLess(calls.index("credentials"), activate)
+        self.assertIn("rollout restart deployment bmf-operator-controller-manager", calls[-2])
+
+    def test_builds_and_loads_every_changed_image(self):
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.calls_text()
+        self.assertIn("fulfillment-service:0123456789ab", calls)
+        self.assertIn("osac-operator:0123456789ab", calls)
+        self.assertIn("execution-environment-build IMG=ghcr.io/osac-project/osac-aap:0123456789ab", calls)
+        self.assertIn("image-build IMG=ghcr.io/osac-project/bare-metal-fulfillment-operator:0123456789ab", calls)
+        self.assertIn("awx.project.controllerVarsUrl=https://raw.githubusercontent.com/vladikr/osac/" + REVISION, calls)
+        self.assertIn("service.images.service.tag=0123456789ab", calls)
+        self.assertIn("operator.image.tag=0123456789ab", calls)
+        self.assertIn("bmf.image.tag=0123456789ab", calls)
+
+    def test_upgrade_keeps_the_original_default_network(self):
+        self.env["FAKE_RELEASES"] = '[{"status": "deployed"}]'
+        self.env["FAKE_VALUES"] = (
+            '{"global": {"networking": {"fabricManager": "nico",'
+            ' "networkClass": {"defaults": {"subnetIPv4CIDR": "10.182.0.0/24"}}}}}')
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls_text().count("install-osac "), 1)
+
+        self.env["NICO_PILOT_DEFAULT_CIDR"] = "10.182.1.0/24"
+        result = self.run_script()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("original default CIDR", result.stderr)
+
+    def test_default_network_must_be_inside_the_tenant_supernet(self):
+        for cidr in ("10.181.0.32/28", "10.182.0.0/16", "10.182.0.0/29", "10.182.0.1/24", "nonsense"):
+            with self.subTest(cidr=cidr):
+                self.env["NICO_PILOT_DEFAULT_CIDR"] = cidr
+                result = self.run_script()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("inside 10.182.0.0/16", result.stderr)
+                self.assertNotIn("git -C", self.calls_text())
 
     def test_wrong_cluster_stops_before_fetch_or_deploy(self):
         self.env["FAKE_CONTEXT"] = "nico-hub"
@@ -118,59 +156,12 @@ case "$1" in *configure-nico-fnn-pilot.py) echo credentials >> "$CALLS" ;; *) ex
         self.assertNotIn("git -C", self.calls_text())
         self.assertNotIn("make -C", self.calls_text())
 
-    def test_missing_binding_stops_before_fetch_or_deploy(self):
-        self.env["NICO_PILOT_ENABLE_BMF"] = "yes"
-        self.env["FAIL_BINDING"] = "yes"
+    def test_missing_nico_credential_files_stop_before_fetch(self):
+        (self.root / ".local/share/nico-pilot/ca-bundle.crt").unlink()
         result = self.run_script()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("missing NICo tenant bindings", result.stderr)
+        self.assertIn("missing NICo pilot credential files", result.stderr)
         self.assertNotIn("git -C", self.calls_text())
-        self.assertNotIn("make -C", self.calls_text())
-
-    def test_stage_refuses_to_disable_active_bmf(self):
-        self.env["FAKE_BMF_REPLICAS"] = "1"
-        result = self.run_script()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("BMF is already enabled", result.stderr)
-        self.assertNotIn("git -C", self.calls_text())
-        self.assertNotIn("make -C", self.calls_text())
-
-    def test_stages_all_changed_images_without_binding(self):
-        self.env["FAIL_BINDING"] = "yes"
-        result = self.run_script()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        calls = self.calls_text()
-        self.assertEqual(calls.count("make -C"), 10, calls)
-        self.assertIn("fulfillment-service:0123456789ab", calls)
-        self.assertIn("osac-operator:0123456789ab", calls)
-        self.assertIn("execution-environment-build IMG=ghcr.io/osac-project/osac-aap:0123456789ab", calls)
-        self.assertIn("image-build IMG=ghcr.io/osac-project/bare-metal-fulfillment-operator:0123456789ab", calls)
-        self.assertIn("install-devstack PLATFORM=kind PROFILE=dev-full", calls)
-        self.assertIn("awx.project.controllerVarsUrl=https://raw.githubusercontent.com/vladikr/osac/" + REVISION, calls)
-        self.assertIn("install-osac PLATFORM=kind PROFILE=dev-full", calls)
-        self.assertNotIn("kind-instance-nico-pilot.yaml", calls)
-        self.assertIn("service.images.service.tag=0123456789ab", calls)
-        self.assertIn("operator.image.tag=0123456789ab", calls)
-        self.assertIn("bmf.image.tag=0123456789ab", calls)
-        self.assertIn("bmf.replicaCount=0", calls)
-        self.assertIn("get deployment bmf-operator-controller-manager -o jsonpath={.spec.replicas}", calls)
-        self.assertNotIn("get configmap osac-nico-tenant-bindings", calls)
-        self.assertNotIn("rollout restart", calls)
-
-    def test_activates_bmf_after_binding_exists(self):
-        self.env["NICO_PILOT_ENABLE_BMF"] = "yes"
-        result = self.run_script()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        calls = self.calls_text()
-        self.assertIn("get configmap osac-nico-tenant-bindings", calls)
-        self.assertIn("bmf.replicaCount=1", calls)
-        devstack_call = next(line for line in calls.splitlines() if "install-devstack" in line)
-        osac_call = next(line for line in calls.splitlines() if "install-osac" in line)
-        self.assertNotIn("kind-instance-nico-pilot.yaml", devstack_call)
-        self.assertIn("-f values/dev/kind-instance-nico-pilot.yaml", osac_call)
-        self.assertNotIn("awx.project.", osac_call)
-        self.assertIn("rollout restart deployment bmf-operator-controller-manager", calls)
-        self.assertIn("rollout status deployment bmf-operator-controller-manager", calls)
 
 
 if __name__ == "__main__":
