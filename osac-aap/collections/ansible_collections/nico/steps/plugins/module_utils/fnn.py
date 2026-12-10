@@ -114,18 +114,23 @@ def _stable_vpc_id(tenant_id, virtual_network_id, site_id):
     return str(UUID(bytes=digest[:16], version=4))
 
 
-def _named_prefixes(client, vpc_id, name):
+def _list(client, scope, kind, **filters):
     page = 1
-    matches = []
+    rows = []
     while True:
-        query = urlencode({"vpcId": vpc_id, "query": name, "pageNumber": page, "pageSize": 100})
-        _, rows = client.request("tenant", "GET", "vpc-prefix?" + query)
-        if not isinstance(rows, list):
-            raise NicoError("NICo VPC Prefix list has an invalid response")
-        matches.extend(row for row in rows if row.get("name") == name)
-        if len(rows) < 100:
-            return matches
+        query = urlencode({**filters, "pageNumber": page, "pageSize": 100})
+        _, batch = client.request(scope, "GET", kind + "?" + query)
+        if not isinstance(batch, list):
+            raise NicoError(f"NICo {kind} list has an invalid response")
+        rows.extend(batch)
+        if len(batch) < 100:
+            return rows
         page += 1
+
+
+def _named_prefixes(client, vpc_id, name):
+    rows = _list(client, "tenant", "vpc-prefix", vpcId=vpc_id, query=name)
+    return [row for row in rows if row.get("name") == name]
 
 
 def _wait_ready(client, kind, resource_id, timeout, interval):
@@ -141,6 +146,72 @@ def _wait_ready(client, kind, resource_id, timeout, interval):
         if time.monotonic() >= deadline:
             raise NicoError(f"NICo {kind} {resource_id} did not reach Ready before timeout")
         time.sleep(interval)
+
+
+def _block_cidr(block):
+    try:
+        return ip_network(f"{block['prefix']}/{block['prefixLength']}", strict=True)
+    except (KeyError, ValueError, TypeError) as exc:
+        raise NicoError("NICo IP Block has no valid canonical CIDR") from exc
+
+
+def validate_vn_cidr(cidr, supernet):
+    # NICo installs blackhole routes in every VPC VRF only for the ranges in
+    # site_fabric_prefixes. Keep every VirtualNetwork inside the tenant
+    # supernet that the site reserves for OSAC there.
+    try:
+        network = ip_network(cidr, strict=True)
+        allowed = ip_network(supernet, strict=True)
+    except ValueError as exc:
+        raise NicoError("OSAC VirtualNetwork CIDR or NICo tenant supernet is not a canonical CIDR") from exc
+    if network.version != 4 or allowed.version != 4 or not 8 <= network.prefixlen <= 31:
+        raise NicoError("NICo FNN requires an IPv4 VirtualNetwork CIDR with prefix length 8 through 31")
+    if not network.subnet_of(allowed):
+        raise NicoError(f"OSAC VirtualNetwork CIDR {network} is outside the NICo tenant supernet {allowed}")
+    return network
+
+
+def check_network_overlap(network, uid, created, peers):
+    """Reject a VirtualNetwork that overlaps an older NICo VirtualNetwork.
+
+    All VirtualNetworks share the tenant IP Block of the supernet, where NICo
+    rejects a second VPC Prefix for the same range. Without this check, two
+    overlapping VirtualNetworks would both succeed and only the later Subnet
+    would fail. The oldest VirtualNetwork wins, so the result does not depend
+    on job order. Failed and deleting VirtualNetworks do not reserve a range.
+    """
+    for peer in peers:
+        metadata = peer.get("metadata") or {}
+        if (metadata.get("uid") == uid or metadata.get("deletionTimestamp") or
+                (metadata.get("annotations") or {}).get("osac.openshift.io/implementation-strategy") != "nico" or
+                (peer.get("status") or {}).get("phase") == "Failed"):
+            continue
+        try:
+            other = ip_network((peer.get("spec") or {}).get("ipv4Cidr", ""), strict=True)
+        except ValueError:
+            continue
+        if other.version == network.version and other.overlaps(network) and \
+                (metadata.get("creationTimestamp", ""), metadata.get("uid", "")) < (created, uid):
+            # Do not name the other network: it can belong to another tenant.
+            raise NicoError(f"VirtualNetwork CIDR {network} overlaps an existing VirtualNetwork")
+
+
+def find_tenant_block(client, supernet):
+    """Return the tenant IP Block that the provider allocated for the supernet."""
+    p = client.params
+    allowed = ip_network(supernet, strict=True)
+    blocks = []
+    for block in _list(client, "tenant", "ipblock", siteId=p["site_id"]):
+        if block.get("tenantId") != p["tenant_id"] or block.get("siteId") != p["site_id"]:
+            continue
+        if f"{block.get('prefix')}/{block.get('prefixLength')}" == str(allowed) and block.get("status") == "Ready":
+            blocks.append(block)
+    if not blocks:
+        raise NicoError(f"the NICo tenant has no Ready IP Block for the tenant supernet {allowed}; "
+                        "the provider must allocate it")
+    if len(blocks) > 1:
+        raise NicoError(f"multiple NICo tenant IP Blocks match the tenant supernet {allowed}")
+    return blocks[0]["id"]
 
 
 def ensure_vpc(client, *, create):
@@ -173,28 +244,27 @@ def ensure_vpc(client, *, create):
     return vpc_id
 
 
-def validate_subnet_block(client):
+def validate_subnet_block(client, ip_block_id, vn_cidr):
     p = client.params
     try:
         subnet = ip_network(p["osac_subnet_cidr"], strict=True)
+        network = ip_network(vn_cidr, strict=True)
     except ValueError as exc:
-        raise NicoError("OSAC Subnet has an invalid canonical IPv4 CIDR") from exc
+        raise NicoError("OSAC Subnet or its VirtualNetwork has an invalid canonical IPv4 CIDR") from exc
     if subnet.version != 4 or not 8 <= subnet.prefixlen <= 31:
         raise NicoError("NICo FNN requires an IPv4 Subnet CIDR with prefix length 8 through 31")
-    block = get_or_none(client, "tenant", "ipblock/" + quote(p["ip_block_id"], safe=""))
+    if network.version != 4 or not subnet.subnet_of(network):
+        raise NicoError(f"OSAC Subnet CIDR {subnet} is outside its VirtualNetwork CIDR {network}")
+    block = get_or_none(client, "tenant", "ipblock/" + quote(ip_block_id, safe=""))
     if block is None or block.get("status") != "Ready" or block.get("siteId") != p["site_id"] or block.get("tenantId") != p["tenant_id"]:
-        raise NicoError("configured NICo IP Block is not a Ready tenant block at the selected Site")
-    try:
-        block_cidr = ip_network(f"{block['prefix']}/{block['prefixLength']}", strict=True)
-    except (KeyError, ValueError, TypeError) as exc:
-        raise NicoError("configured NICo IP Block has no valid canonical CIDR") from exc
-    if not subnet.subnet_of(block_cidr):
-        raise NicoError("OSAC Subnet CIDR is outside the configured NICo tenant IP Block")
+        raise NicoError("VirtualNetwork NICo IP Block is not a Ready tenant block at the selected Site")
+    if not subnet.subnet_of(_block_cidr(block)):
+        raise NicoError("OSAC Subnet CIDR is outside the NICo tenant IP Block")
 
     return subnet
 
 
-def ensure_prefix(client, vpc_id, subnet, expected_id=None):
+def ensure_prefix(client, vpc_id, ip_block_id, subnet, expected_id=None):
     p = client.params
     prefix_name = "osac-" + p["osac_subnet_id"]
     matches = _named_prefixes(client, vpc_id, prefix_name)
@@ -204,7 +274,7 @@ def ensure_prefix(client, vpc_id, subnet, expected_id=None):
         raise NicoError("NICo prefix differs from saved provider identity")
     if not matches:
         body = {"name": prefix_name, "vpcId": vpc_id,
-                "ipBlockId": p["ip_block_id"], "prefix": str(subnet)}
+                "ipBlockId": ip_block_id, "prefix": str(subnet)}
         try:
             _, created = client.request("tenant", "POST", "vpc-prefix", body)
             prefix_id = created.get("id") if isinstance(created, dict) else None
@@ -219,7 +289,7 @@ def ensure_prefix(client, vpc_id, subnet, expected_id=None):
         raise NicoError("NICo VPC Prefix has no ID; inspect the Site before retrying")
     prefix = _wait_ready(client, "vpc-prefix", prefix_id, p["timeout"], p["poll_interval"])
     if (prefix.get("id") != prefix_id or prefix.get("name") != prefix_name or prefix.get("vpcId") != vpc_id or
-            prefix.get("siteId") != p["site_id"] or prefix.get("ipBlockId") != p["ip_block_id"] or
+            prefix.get("siteId") != p["site_id"] or prefix.get("ipBlockId") != ip_block_id or
             prefix.get("prefix") != str(subnet)):
         raise NicoError("NICo VPC Prefix parent, Site, IP Block or exact CIDR does not match the OSAC Subnet")
     return prefix_id

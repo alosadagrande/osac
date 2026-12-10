@@ -99,7 +99,8 @@
           - nico_bmaas_expected_site_id == nico_bmaas_site_id
           - nico_bmaas_osac_subnet.resources[0].status.nico.siteId == nico_bmaas_expected_site_id
           - nico_bmaas_osac_subnet.resources[0].status.nico.tenantId == nico_bmaas_tenant_id
-          - nico_bmaas_osac_subnet.resources[0].status.nico.ipBlockId | default('') | length > 0
+          - nico_bmaas_osac_vpc.resources[0].status.nico.ipBlockId | default('') | length > 0
+          - nico_bmaas_osac_subnet.resources[0].status.nico.ipBlockId == nico_bmaas_osac_vpc.resources[0].status.nico.ipBlockId
           - nico_bmaas_osac_subnet.resources[0].status.nico.observedCidr == nico_bmaas_osac_subnet.resources[0].spec.ipv4Cidr
           - nico_bmaas_osac_subnet.resources[0].status.nico.vpcPrefixId | length > 0
           - nico_bmaas_osac_vpc.resources[0].status.nico.vpcId == nico_bmaas_osac_subnet.resources[0].status.nico.vpcId
@@ -174,7 +175,7 @@
         osac_subnet_id: "{{ nico_bmaas_osac_subnet_id }}"
         osac_subnet_cidr: "{{ nico_bmaas_osac_subnet.resources[0].spec.ipv4Cidr if nico_bmaas_resolve_osac_network | bool else '' }}"
         site_id: "{{ nico_bmaas_site_id }}"
-        ip_block_id: "{{ nico_bmaas_osac_subnet.resources[0].status.nico.ipBlockId if (nico_bmaas_fabric_managed | bool) else '' }}"
+        ip_block_id: "{{ nico_bmaas_osac_vpc.resources[0].status.nico.ipBlockId if (nico_bmaas_fabric_managed | bool) else '' }}"
         network_virtualization_type: "{{ nico_bmaas_network_virtualization_type }}"
         flat_ipv4_cidr: "{{ nico_bmaas_flat_ipv4_cidr }}"
         operating_system_id: "{{ nico_bmaas_operating_system_id }}"
