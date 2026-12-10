@@ -1,7 +1,7 @@
 ---
-# An automatic FNN credential can serve every Subnet of the tenant (a BMF
+# A fabric-managed credential can serve every Subnet of the tenant (a BMF
 # binding by BareMetalInstanceType), so it may omit NICO_BMAAS_OSAC_SUBNET_ID.
-# Then use the BMI Subnet; the module checks its CIDR against the IP Block.
+# Then use the BMI Subnet; the module checks its NICo Prefix.
 - name: Use the BMI Subnet for a credential that serves every tenant Subnet
   ansible.builtin.set_fact:
     nico_bmaas_osac_subnet_id: "{{ bare_metal_instance.spec.networkAttachments[0].subnetRef | default('') }}"
@@ -37,7 +37,7 @@
     fail_msg: NICo tenant or provider credential is missing
   no_log: true
 
-- name: Validate automatic FNN network configuration
+- name: Validate fabric-managed FNN network configuration
   ansible.builtin.assert:
     that:
       - nico_bmaas_network_virtualization_type == 'FNN'
@@ -45,7 +45,5 @@
       - nico_bmaas_vpc_prefix_id | length == 0
       - nico_bmaas_subnet_id | length == 0
       - nico_bmaas_site_id | length > 0
-      - nico_bmaas_ip_block_id | length > 0
-      - nico_bmaas_routing_profile | length > 0
-    fail_msg: Automatic FNN requires a Site, derived tenant IP Block and routing profile, without preconfigured VPC or Prefix IDs
+    fail_msg: Fabric-managed FNN requires a Site, without preconfigured VPC or Prefix IDs
   when: nico_bmaas_resolve_osac_network | bool

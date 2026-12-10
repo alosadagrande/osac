@@ -15,22 +15,17 @@
           - nico_bmaas_operating_system_id | default('') | length > 0
         fail_msg: No approved NICo Operating System was passed by the bare-metal operator
 
-    - name: Verify pinned placement and persisted network intents before NICo writes
-      ansible.builtin.assert:
-        that:
-          - nico_bmaas_fnn_auto_create | bool
-          - nico_bmaas_expected_site_id | default('') | length > 0
-          - nico_bmaas_expected_site_id == nico_bmaas_site_id
-          - nico_bmaas_vpc_realization_id | default('') | length > 0
-          - nico_bmaas_prefix_realization_id | default('') | length > 0
-        fail_msg: NICo placement or network intent is missing or differs from provider configuration
+    # Placement targets created the network from the BMI job. The OSAC fabric
+    # manager owns the network now, so they are no longer supported.
+    - name: Reject a BMI placement target
+      ansible.builtin.fail:
+        msg: NICo placement targets are not supported; use a network provisioned by the NICo fabric manager
       when: (bare_metal_instance.metadata.annotations | default({})).get('osac.openshift.io/placement-target-id', '') | length > 0
 
     - name: Require fabric-manager credentials for a site-pinned offer
       ansible.builtin.assert:
         that:
           - nico_bmaas_fabric_managed | bool
-          - not (nico_bmaas_fnn_auto_create | bool)
         fail_msg: This hardware offering requires a fabric-managed network
       when:
         - nico_bmaas_expected_site_id | default('') | length > 0
@@ -98,14 +93,13 @@
     - name: Verify the pinned hardware site and the live FNN network identities
       ansible.builtin.assert:
         that:
-          - not (nico_bmaas_fnn_auto_create | bool)
           - (bare_metal_instance.metadata.annotations | default({})).get('osac.openshift.io/placement-target-id', '') == ''
           - nico_bmaas_instance_type_id | length > 0
           - nico_bmaas_target_machine_id | length == 0
           - nico_bmaas_expected_site_id == nico_bmaas_site_id
           - nico_bmaas_osac_subnet.resources[0].status.nico.siteId == nico_bmaas_expected_site_id
           - nico_bmaas_osac_subnet.resources[0].status.nico.tenantId == nico_bmaas_tenant_id
-          - nico_bmaas_osac_subnet.resources[0].status.nico.ipBlockId == nico_bmaas_ip_block_id
+          - nico_bmaas_osac_subnet.resources[0].status.nico.ipBlockId | default('') | length > 0
           - nico_bmaas_osac_subnet.resources[0].status.nico.observedCidr == nico_bmaas_osac_subnet.resources[0].spec.ipv4Cidr
           - nico_bmaas_osac_subnet.resources[0].status.nico.vpcPrefixId | length > 0
           - nico_bmaas_osac_vpc.resources[0].status.nico.vpcId == nico_bmaas_osac_subnet.resources[0].status.nico.vpcId
@@ -172,7 +166,6 @@
         target_machine_id: "{{ nico_bmaas_target_machine_id }}"
         subnet_id: "{{ nico_bmaas_subnet_id }}"
         vpc_prefix_id: "{{ nico_bmaas_osac_subnet.resources[0].status.nico.vpcPrefixId if (nico_bmaas_fabric_managed | bool) else nico_bmaas_vpc_prefix_id }}"
-        fnn_auto_create: "{{ nico_bmaas_fnn_auto_create | bool }}"
         fnn_managed: "{{ (nico_bmaas_fabric_managed | bool) }}"
         osac_tenant_id: "{{ nico_bmaas_osac_tenant_id }}"
         osac_virtual_network_id: >-
@@ -181,8 +174,7 @@
         osac_subnet_id: "{{ nico_bmaas_osac_subnet_id }}"
         osac_subnet_cidr: "{{ nico_bmaas_osac_subnet.resources[0].spec.ipv4Cidr if nico_bmaas_resolve_osac_network | bool else '' }}"
         site_id: "{{ nico_bmaas_site_id }}"
-        ip_block_id: "{{ nico_bmaas_ip_block_id }}"
-        routing_profile: "{{ nico_bmaas_routing_profile }}"
+        ip_block_id: "{{ nico_bmaas_osac_subnet.resources[0].status.nico.ipBlockId if (nico_bmaas_fabric_managed | bool) else '' }}"
         network_virtualization_type: "{{ nico_bmaas_network_virtualization_type }}"
         flat_ipv4_cidr: "{{ nico_bmaas_flat_ipv4_cidr }}"
         operating_system_id: "{{ nico_bmaas_operating_system_id }}"

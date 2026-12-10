@@ -15,7 +15,7 @@ from ipaddress import IPv4Address, ip_address, ip_network
 from urllib.parse import quote
 
 from ansible_collections.nico.steps.plugins.module_utils.fnn import (
-    _stable_vpc_id, NicoClient, NicoError, NicoHTTPError, ensure_fnn_network, get_or_none,
+    _stable_vpc_id, NicoClient, NicoError, NicoHTTPError, get_or_none,
 )
 import yaml
 from ansible.module_utils.basic import AnsibleModule
@@ -89,10 +89,6 @@ options:
     description: Attach to the VPC and exact prefix provisioned by the OSAC fabric manager.
     type: bool
     default: false
-  fnn_auto_create:
-    type: bool
-    default: false
-    description: Create or reuse an OSAC-owned FNN VPC and exact Prefix before Instance creation.
   osac_tenant_id:
     type: str
   osac_virtual_network_id:
@@ -104,8 +100,7 @@ options:
   site_id:
     type: str
   ip_block_id:
-    type: str
-  routing_profile:
+    description: Tenant IP Block of the parent OSAC VirtualNetwork, for a fabric-managed network.
     type: str
   network_virtualization_type:
     choices: [ETHERNET_VIRTUALIZER, FNN, FLAT]
@@ -363,13 +358,6 @@ def ensure_present(client, progress=None):
         raise NicoError("operating_system_id is required")
     # Validate tenant input before any NICo call, including network creation.
     user_data = compose_user_data(params["user_data"], params["ssh_public_key"])
-    if params.get("fnn_auto_create") and params.get("fnn_managed"):
-        raise NicoError("incompatible FNN network ownership modes")
-    if params.get("fnn_auto_create"):
-        if params["network_virtualization_type"] != "FNN":
-            raise NicoError("automatic NICo network creation is supported only for FNN")
-        check_operating_system(client, params["operating_system_id"], params["site_id"])
-        params["vpc_id"], params["vpc_prefix_id"] = ensure_fnn_network(client)
     if params.get("fnn_managed"):
         if params["network_virtualization_type"] != "FNN":
             raise NicoError("fabric-managed FNN requires an existing VPC and Prefix")
@@ -523,13 +511,11 @@ def main():
         target_machine_id=dict(type="str", default=""),
         subnet_id=dict(type="str", default=""), vpc_prefix_id=dict(type="str", default=""),
         fnn_managed=dict(type="bool", default=False),
-        fnn_auto_create=dict(type="bool", default=False),
         osac_tenant_id=dict(type="str", default=""),
         osac_virtual_network_id=dict(type="str", default=""),
         osac_subnet_id=dict(type="str", default=""),
         osac_subnet_cidr=dict(type="str", default=""),
         site_id=dict(type="str", default=""), ip_block_id=dict(type="str", default=""),
-        routing_profile=dict(type="str", default=""),
         network_virtualization_type=dict(type="str", default="ETHERNET_VIRTUALIZER",
                                          choices=["ETHERNET_VIRTUALIZER", "FNN", "FLAT"]),
         flat_ipv4_cidr=dict(type="str", default=""),

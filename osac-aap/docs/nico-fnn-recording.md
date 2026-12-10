@@ -1,6 +1,6 @@
 # One tenant network, from OSAC to a GB300
 
-This document describes the previous placement-target pilot. For the current deployment, use the [NICo fabric manager Launchpad demo](nico-fnn-fabric-manager-demo.md).
+This script recorded the retired placement-target pilot. Its BMI-created networks were removed, so the steps below no longer work. For the current deployment, use the [NICo fabric manager Launchpad demo](nico-fnn-fabric-manager-demo.md).
 
 **Opening narration.** “As an OSAC tenant, I can request VMs, Kubernetes clusters, and bare-metal nodes, including a GB300. I want to define my workload network once and choose the subnet when I request a service. I'll start by creating that network in OSAC. Then I'll request a GB300 and log in to the address it gets on my subnet.”
 
@@ -61,7 +61,7 @@ inspect=osac-installer/scripts/dev-full/validate-nico-placement-target.sh
 bash "$inspect" --show
 ```
 
-Hold on the actual output: `tenant1`, the mapping from `nico-gb300-nvl72` to `fce88359-c3bc-48b7-8029-b0f4466a2538`, `ready: true`, and `10.181.0.0/24`. Launchpad has one verified mapping. The design allows additional offerings on the same target. The admin already completed this setup on the pilot VM. [Setup steps](nico-fnn-pilot.md#upgrade-the-existing-launchpad-vm)
+Hold on the actual output: `tenant1`, the mapping from `nico-gb300-nvl72` to `fce88359-c3bc-48b7-8029-b0f4466a2538`, `ready: true`, and `10.181.0.0/24`. Launchpad has one verified mapping. The design allows additional offerings on the same target. The admin already completed this setup on the pilot VM. [Setup steps](nico-fnn-fabric-manager-demo.md)
 
 ## 3. Tenant requests one bare-metal instance
 

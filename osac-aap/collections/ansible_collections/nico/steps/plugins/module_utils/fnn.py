@@ -223,16 +223,3 @@ def ensure_prefix(client, vpc_id, subnet, expected_id=None):
             prefix.get("prefix") != str(subnet)):
         raise NicoError("NICo VPC Prefix parent, Site, IP Block or exact CIDR does not match the OSAC Subnet")
     return prefix_id
-
-
-def ensure_fnn_network(client):
-    p = client.params
-    required = ("osac_tenant_id", "osac_virtual_network_id", "osac_subnet_id",
-                "osac_subnet_cidr", "site_id", "ip_block_id", "routing_profile")
-    if any(not p.get(key) for key in required):
-        raise NicoError("FNN network creation requires OSAC tenant, VirtualNetwork, Subnet, CIDR, NICo Site, IP Block and routing profile")
-    if p.get("vpc_id") or p.get("vpc_prefix_id") or p.get("subnet_id"):
-        raise NicoError("automatic FNN creation cannot use preconfigured NICo VPC, Prefix or Subnet IDs")
-    subnet = validate_subnet_block(client)
-    vpc_id = ensure_vpc(client, create=True)
-    return vpc_id, ensure_prefix(client, vpc_id, subnet)

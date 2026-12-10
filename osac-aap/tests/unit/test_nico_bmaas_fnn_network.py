@@ -1,4 +1,4 @@
-"""Automatic FNN realization must use exact OSAC CIDRs and stable ownership."""
+"""FNN realization must use exact OSAC CIDRs and stable ownership."""
 
 import importlib.util
 from pathlib import Path
@@ -69,13 +69,20 @@ class FakeClient:
         raise AssertionError((scope, method, path, body))
 
 
+def manager():
+    from ansible_collections.nico.steps.plugins.modules import fnn_network
+    return fnn_network
+
+
 def test_creates_exact_prefix_once_and_reuses_it():
     client = FakeClient(params())
 
-    first = nico.ensure_fnn_network(client)
-    second = nico.ensure_fnn_network(client)
+    manager().reconcile(client, "VirtualNetwork", "present", {})
+    first = manager().reconcile(client, "Subnet", "present", {})
+    second = manager().reconcile(client, "Subnet", "present", first)
 
-    assert first == second == (client.vpc["id"], "prefix-id")
+    assert first == second
+    assert (first["vpcId"], first["vpcPrefixId"]) == (client.vpc["id"], "prefix-id")
     assert [path for path, _ in client.posts] == ["vpc", "vpc-prefix"]
     assert client.posts[0][1]["networkVirtualizationType"] == "FNN"
     assert client.posts[0][1]["labels"] == {
@@ -85,11 +92,12 @@ def test_creates_exact_prefix_once_and_reuses_it():
         "vpcId": client.vpc["id"], "ipBlockId": "tenant-block-id", "prefix": "10.180.65.0/24"}
 
 
-def test_rejects_out_of_block_before_any_create():
+def test_rejects_out_of_block_before_any_prefix_create():
     client = FakeClient(params(osac_subnet_cidr="10.181.65.0/24"))
+    manager().reconcile(client, "VirtualNetwork", "present", {})
     with pytest.raises(nico.NicoError, match="outside"):
-        nico.ensure_fnn_network(client)
-    assert client.posts == []
+        manager().reconcile(client, "Subnet", "present", {})
+    assert [path for path, _ in client.posts] == ["vpc"]
 
 
 def test_rejects_vpc_with_different_osac_owner():
@@ -100,7 +108,7 @@ def test_rejects_vpc_with_different_osac_owner():
         "labels": {"osacTenant": "someone-else"}, "tenantId": "nico-tenant-id",
         "siteId": "site-id", "networkVirtualizationType": "FNN", "status": "Ready"}
     with pytest.raises(nico.NicoError, match="identity, owner"):
-        nico.ensure_fnn_network(client)
+        manager().reconcile(client, "VirtualNetwork", "present", {})
     assert client.posts == []
 
 
@@ -115,21 +123,21 @@ def test_ambiguous_vpc_create_is_recovered_by_stable_id():
         return original(scope, method, path, body)
 
     client.request = uncertain
-    assert nico.ensure_fnn_network(client)[1] == "prefix-id"
-    assert [path for path, _ in client.posts] == ["vpc", "vpc-prefix"]
+    assert manager().reconcile(client, "VirtualNetwork", "present", {})["vpcId"] == client.vpc["id"]
+    assert [path for path, _ in client.posts] == ["vpc"]
 
 
 def test_rejects_mismatched_existing_prefix():
     client = FakeClient(params())
-    nico.ensure_fnn_network(client)
+    manager().reconcile(client, "VirtualNetwork", "present", {})
+    manager().reconcile(client, "Subnet", "present", {})
     client.prefix["prefix"] = "10.180.66.0/24"
     with pytest.raises(nico.NicoError, match="exact CIDR"):
-        nico.ensure_fnn_network(client)
+        manager().reconcile(client, "Subnet", "present", {})
     assert [path for path, _ in client.posts] == ["vpc", "vpc-prefix"]
 
 
-@pytest.mark.parametrize("managed", [False, True])
-def test_instance_create_uses_the_new_exact_prefix(managed):
+def test_instance_create_uses_the_fabric_managed_prefix():
     class InstanceClient(FakeClient):
         def request(self, scope, method, path, body=None):
             if (method, path) == ("GET", "instance/type/type-id"):
@@ -156,26 +164,25 @@ def test_instance_create_uses_the_new_exact_prefix(managed):
 
     client = InstanceClient(params(
         name="osac-bmi-uid", bmi_uid="bmi-uid", instance_type_id="type-id",
-        target_machine_id="", fnn_auto_create=not managed, fnn_managed=managed, network_virtualization_type="FNN",
+        target_machine_id="", fnn_managed=True, network_virtualization_type="FNN",
         operating_system_id="os-id", user_data="", ssh_public_key="",
         phone_home_enabled=True, instance_id="", machine_id="", create_allowed=True))
-
-    if managed:
-        client.params["vpc_id"], client.params["vpc_prefix_id"] = nico.ensure_fnn_network(client)
-        client.posts.clear()
+    manager().reconcile(client, "VirtualNetwork", "present", {})
+    subnet = manager().reconcile(client, "Subnet", "present", {})
+    client.params.update(vpc_id=subnet["vpcId"], vpc_prefix_id=subnet["vpcPrefixId"])
+    client.posts.clear()
 
     result = nico.ensure_present(client)
 
     assert result["vpc_id"] == client.vpc["id"]
     assert result["vpc_prefix_id"] == "prefix-id"
     assert result["ip_address"] == "10.180.65.5"
-    assert [path for path, _ in client.posts] == (["instance"] if managed else ["vpc", "vpc-prefix", "instance"])
+    assert [path for path, _ in client.posts] == ["instance"]
     assert client.posts[-1][1]["interfaces"] == [{"isPhysical": True, "vpcPrefixId": "prefix-id"}]
 
 
 def test_fabric_manager_owns_each_resource_lifecycle():
-    from ansible_collections.nico.steps.plugins.modules import fnn_network as manager
-
+    fnn = manager()
     client = FakeClient(params())
     base_request = client.request
 
@@ -191,20 +198,20 @@ def test_fabric_manager_owns_each_resource_lifecycle():
 
     client.request = request
     with pytest.raises(nico.NicoError, match="parent NICo VPC is absent"):
-        manager.reconcile(client, "Subnet", "present", {})
+        fnn.reconcile(client, "Subnet", "present", {})
     assert client.posts == []
-    vpc = manager.reconcile(client, "VirtualNetwork", "present", {})
+    vpc = fnn.reconcile(client, "VirtualNetwork", "present", {})
     assert client.prefix is None
-    subnet = manager.reconcile(client, "Subnet", "present", {})
+    subnet = fnn.reconcile(client, "Subnet", "present", {})
     assert subnet["vpcId"] == vpc["vpcId"]
     assert subnet["observedCidr"] == client.params["osac_subnet_cidr"]
-    assert manager.reconcile(client, "Subnet", "present", subnet) == subnet
+    assert fnn.reconcile(client, "Subnet", "present", subnet) == subnet
     assert len(client.posts) == 2
     with pytest.raises(nico.NicoError, match="saved network identity"):
-        manager.reconcile(client, "Subnet", "absent", dict(subnet, siteId="another-site"))
-    manager.reconcile(client, "Subnet", "absent", subnet)
-    manager.reconcile(client, "Subnet", "absent", subnet)
+        fnn.reconcile(client, "Subnet", "absent", dict(subnet, siteId="another-site"))
+    fnn.reconcile(client, "Subnet", "absent", subnet)
+    fnn.reconcile(client, "Subnet", "absent", subnet)
     assert client.vpc
-    manager.reconcile(client, "VirtualNetwork", "absent", vpc)
-    manager.reconcile(client, "VirtualNetwork", "absent", vpc)
+    fnn.reconcile(client, "VirtualNetwork", "absent", vpc)
+    fnn.reconcile(client, "VirtualNetwork", "absent", vpc)
     assert client.vpc is None
