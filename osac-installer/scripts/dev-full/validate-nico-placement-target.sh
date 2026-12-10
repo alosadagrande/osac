@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Validate the Launchpad pilot's NICo site, hardware pool and tenant
 # allocation for the OSAC bare-metal offering. Re-run after provider changes.
-# NICo is the OSAC fabric manager, so each VirtualNetwork creates its own IP
-# Block inside the tenant supernet; there is no shared tenant IP Block here.
+# NICo is the OSAC fabric manager. Every OSAC network is cut from the tenant
+# IP Block that the provider allocates for the whole tenant supernet.
 set -euo pipefail
 set +x
 
@@ -103,4 +103,18 @@ while IFS= read -r pool; do
     '.id == $pool and .siteId == $site and .status == "Ready"' "${tmp_dir}/pool.json" >/dev/null ||
     fail "NICo type ${pool} is not Ready at the configured site"
 done < "${tmp_dir}/pools"
-echo "NICo site ${site_id} and mapped hardware pool validated; tenant supernet ${tenant_supernet}"
+# The provider lists the supernet in site_fabric_prefixes, NICo creates its
+# root IP Block, and the provider allocates all of it to the tenant.
+"${nico_get[@]}" --output "${tmp_dir}/ip-blocks.json" --get "${nico_api}/ipblock" \
+  --data-urlencode "siteId=${site_id}" --data-urlencode "pageSize=100"
+jq -e --arg tenant "${tenant_id}" --arg cidr "${tenant_supernet}" '
+  [.[] | select(.tenantId == $tenant and .status == "Ready" and "\(.prefix)/\(.prefixLength)" == $cidr)] | length == 1' \
+  "${tmp_dir}/ip-blocks.json" >/dev/null || {
+  root="$(jq -r --arg cidr "${tenant_supernet}" \
+    '[.[] | select(.tenantId == null and "\(.prefix)/\(.prefixLength)" == $cidr) | .id][0] // "<root IP Block ID>"' \
+    "${tmp_dir}/ip-blocks.json")"
+  echo "Allocate the whole tenant supernet to the NICo tenant, for example:" >&2
+  printf '%s\n' "nicocli --org ncx allocation create --data '{\"name\":\"osac-tenant1-supernet\",\"siteId\":\"${site_id}\",\"tenantId\":\"${tenant_id}\",\"allocationConstraints\":[{\"resourceType\":\"IPBlock\",\"resourceTypeId\":\"${root}\",\"constraintType\":\"Reserved\",\"constraintValue\":${tenant_supernet#*/}}]}'" >&2
+  fail "the NICo tenant has no Ready IP Block for the tenant supernet ${tenant_supernet}"
+}
+echo "NICo site ${site_id}, mapped hardware pool and tenant supernet ${tenant_supernet} validated"

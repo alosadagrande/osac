@@ -4,23 +4,34 @@ As `tenant1_user`, create a VirtualNetwork and Subnet. Switch to the NICo termin
 
 The outputs below are **expected shapes** for the fabric-manager run. Angle brackets denote values assigned during your run. The earlier Launchpad SSH transcript used the placement-target implementation.
 
-## 1. Site operator · establish the address allocation
+## 1. Site operator · allocate the tenant supernet
+
+OSAC networks for this site come from one **tenant supernet**, `10.182.0.0/16` (`NICO_BMAAS_TENANT_SUPERNET` in the pilot credential). The site operator prepares it once:
+
+1. Add the supernet to `site_fabric_prefixes` in the NICo site configuration and apply it. NICo then installs a blackhole route for it in every VPC VRF, which keeps VPCs isolated, and creates a provider root IP block named `site-fabric-ipv4-10-182-0-0-16`. NICo recreates that block if it is deleted.
+2. Allocate the whole root block to the NICo tenant. NICo can only allocate a size, not a chosen CIDR, so a full grant (`constraintValue: 16`) gives the tenant a derived IP block with exactly the supernet. Every OSAC Subnet prefix is cut from that block.
 
 On **control-plane-2**, authenticate `nicocli` for organization `ncx`. On this lab, `make vault-admin-cert` in the NICo deployment checkout renews the 24-hour CLI certificate. Keep this shell open.
 
 ```bash
 site=d88d241d-a727-49c9-9fbb-521595a4eaa5
-block=1adb7f5b-8b3e-4ff3-be0d-96bd99b2dab5
+tenant=284a8abb-f12f-45b8-b124-4207c35cefb8
 nicocli --org ncx instance-type get fce88359-c3bc-48b7-8029-b0f4466a2538 | jq '{id,name,siteId,status}'
 nicocli --org ncx operating-system get 3403dd3c-83c3-474a-b62b-1aeaddf81ac4 |
   jq '{id,name,status,siteAssociations:[.siteAssociations[] | {siteId:.site.id,status}]}'
-nicocli --org ncx ip-block get "$block" |
-  jq '{id,siteId,tenantId,prefix,prefixLength,status}'
-nicocli --org ncx vpc-prefix list |
-  jq --arg site "$site" '[.[] | select(.siteId == $site) | {prefix,ipBlockId,vpcId}]'
+root=$(nicocli --org ncx ip-block list | jq -er '.[] | select(.name == "site-fabric-ipv4-10-182-0-0-16" and .tenantId == null) | .id')
+cat > /tmp/osac-supernet-alloc.json <<EOF
+{"name":"osac-tenant1-supernet","siteId":"$site","tenantId":"$tenant",
+ "allocationConstraints":[{"resourceType":"IPBlock","resourceTypeId":"$root","constraintType":"Reserved","constraintValue":16}]}
+EOF
+nicocli --org ncx allocation create --data-file /tmp/osac-supernet-alloc.json
+nicocli --org ncx ip-block list |
+  jq '[.[] | select(.prefix == "10.182.0.0" and .prefixLength == 16) | {id,name,tenantId,status}]'
 ```
 
-Expect the Ready `gb300-nvl72` Instance Type and the CentOS operating system synced to its site. Expect block `10.181.0.0/24`, status `Ready`, tenant `284a8abb-f12f-45b8-b124-4207c35cefb8` and the site above. Reserve **two distinct, nonoverlapping /28s** inside the allocation with the site operator. One serves the onboarding default network, the other this workload. Earlier pilots used `.32/28` and `.48/28` at different times. Choose from current allocations. Two sites can advertise identical CIDRs. The configured tenant, site and block UUID identify this allocation.
+Expect the Ready `gb300-nvl72` Instance Type and the CentOS operating system synced to its site, and two `10.182.0.0/16` blocks: the root with `tenantId: null` and the derived block of tenant `284a8abb-f12f-45b8-b124-4207c35cefb8`. Skip the `allocation create` if the derived block already exists. The installer checks it and prints this command when it is missing.
+
+Choose **two nonoverlapping CIDRs** inside the supernet: the onboarding default network (`10.182.0.0/24` by default) and this workload, for example `10.182.1.0/24`. OSAC rejects a VirtualNetwork that overlaps an older one, also across OSAC tenants, because all of them share the tenant block.
 
 ## 2. OSAC admin · install the NICo deployment
 
@@ -36,13 +47,14 @@ export KUBECONFIG="$HOME/.kube/osac-dev-kind-root.kubeconfig"
 export KIND_EXPERIMENTAL_PROVIDER=docker
 test -s "$HOME/.local/share/nico-pilot/ca-bundle.crt" &&
   test -s "$HOME/.local/share/nico-pilot/ncx-service-secret.txt"
-read -rp 'Site-reserved default network /28: ' NICO_PILOT_DEFAULT_CIDR
-export NICO_PILOT_DEFAULT_CIDR
+# Optional: the default network is 10.182.0.0/24, a /24 through /28 inside
+# the tenant supernet.
+# export NICO_PILOT_DEFAULT_CIDR=10.182.0.0/24
 make -C osac-installer install-infra PLATFORM=kind PROFILE=dev-full NS=osac
 make -C osac-installer install-nico-fabric-pilot PLATFORM=kind PROFILE=dev-full NS=osac
 ```
 
-For a redeploy on this NICo installation, use the same reserved default CIDR and repeat the last command. The installer builds the branch images, configures AWX and checks the NICo hardware allocation before enabling the network jobs. Allow onboarding to provision the default network. Capture the workload separately using its OSAC UUID.
+For a redeploy on this NICo installation, use the same default CIDR and repeat the last command. The installer builds the branch images, configures AWX and checks the NICo hardware allocation before enabling the network jobs. Allow onboarding to provision the default network. Capture the workload separately using its OSAC UUID.
 
 ```bash
 helm -n osac status osac | head -n 7
@@ -50,15 +62,16 @@ helm -n osac status osac-devstack | head -n 7
 kubectl -n osac get deploy osac-operator bmf-operator-controller-manager awx-task
 kubectl -n osac get cm osac-network-fabric-manager-nico -o json | jq .data
 helm -n osac get values osac -o json | jq .global.networking
-NICO_PILOT_FABRIC_MANAGER=nico bash osac-installer/scripts/dev-full/validate-nico-placement-target.sh --show
+bash osac-installer/scripts/dev-full/validate-nico-placement-target.sh --show
 kubectl -n osac get cm osac-nico-tenant-bindings -o jsonpath='{.data.bindings\.yaml}'
 ```
 
-Expected registration is `name=nico`, `capabilities=ipv4`. The private inspector prints the actual NetworkClass and the GB300 pool. The binding selects AWX credentials by OSAC tenant, hardware type and site. Its operating-system entry maps `centos-stream-10` to the provider OS.
+Expected registration is `name=nico`, `capabilities=ipv4`. The private inspector prints the actual NetworkClass, the GB300 pool and the tenant supernet. The binding selects AWX credentials by OSAC tenant, hardware type and site. Its operating-system entry maps `centos-stream-10` to the provider OS.
 
 ```json
-{"kind":"NetworkClass","id":"<network-class>","fabric_manager":"nico","k8s_manager":null,"defaults":{"subnet_ipv4_cidr":"<reserved default /28>"},"state":"NETWORK_CLASS_STATE_READY"}
+{"kind":"NetworkClass","id":"<network-class>","fabric_manager":"nico","k8s_manager":null,"defaults":{"subnet_ipv4_cidr":"10.182.0.0/24"},"state":"NETWORK_CLASS_STATE_READY"}
 {"kind":"BareMetalInstanceType","id":"nico-gb300-nvl72","pool":{"site_id":"d88d241d-a727-49c9-9fbb-521595a4eaa5","instance_type_id":"fce88359-c3bc-48b7-8029-b0f4466a2538"}}
+{"kind":"NICoTenantSupernet","cidr":"10.182.0.0/16"}
 ```
 
 ## 3. Tenant · create a network
@@ -77,7 +90,7 @@ osac get diskimages centos-stream-10
 Expect `tenant1`, the published pilot catalog item, the shared arm64 GB300 offering with port `data-0`, and the available tenant image. For a transcript, start `script -q "$HOME/fnn-$(hostname -s)-$(date +%s).log"` in each terminal **before** setting the variables for the recording.
 
 ```bash
-read -rp 'Site-reserved workload /28: ' cidr
+read -rp 'Workload CIDR inside 10.182.0.0/16 (for example 10.182.1.0/24): ' cidr
 demo="fnn-$(date +%m%d-%H%M%S)"
 wait_state() {
   local kind=$1 name=$2 wanted=$3 deadline=$((SECONDS + ${4:-900})) state
@@ -107,6 +120,8 @@ subnet=$(osac get subnets "$demo-subnet" -o json | jq -er .id)
 sg=$(osac get securitygroups "$demo-sg" -o json | jq -er .id)
 ```
 
+Here the Subnet uses the whole VirtualNetwork CIDR. A Subnet can also be any range inside it, for example `10.182.1.16/28`; a range outside the VirtualNetwork fails. A VirtualNetwork outside the supernet, or overlapping an older one, reaches `VIRTUAL_NETWORK_STATE_FAILED` before NICo creates anything for it.
+
 The isolated pilot accepts the required security group with an explicit no-op condition. Its rules have no NICo enforcement. VM and cluster attachments to this site's FNN subnet are outside the implemented path.
 
 ## 4. Admin and site operator · prove the network exists before compute
@@ -129,14 +144,15 @@ done
 kubectl -n osac get securitygroup "$sgcr" -o json | jq '.status.conditions'
 ```
 
-Expected abbreviated output. The two occurrences of `<vpc>` refer to the same NICo UUID. The prefix carries the workload CIDR you entered.
+Expected abbreviated output. The two occurrences of `<vpc>` and of `<block>` refer to the same NICo UUIDs. `<block>` is the tenant block of the supernet, shared by every OSAC network of the site.
 
 ```text
 VirtualNetwork  Ready  backendNetworkId=<vpc>
-  nico: {siteId:<site>, tenantId:<NICo tenant>, vpcId:<vpc>}
+  nico: {siteId:<site>, tenantId:<NICo tenant>, vpcId:<vpc>,
+         ipBlockId:<block>, observedCidr:<workload CIDR>}
 Subnet          Ready  backendNetworkId=<prefix>
   nico: {siteId:<site>, tenantId:<NICo tenant>, vpcId:<vpc>, vpcPrefixId:<prefix>,
-         ipBlockId:1adb7f5b-8b3e-4ff3-be0d-96bd99b2dab5, observedCidr:<workload /28>}
+         ipBlockId:<block>, observedCidr:<workload CIDR>}
 ```
 
 **NICo hub.** Copy the two provider IDs from CR status into this terminal. Read both objects while there is still no demo BMI.
@@ -149,7 +165,7 @@ nicocli --org ncx vpc-prefix list | jq --arg id "$prefix" \
   '[.[] | select(.id == $id) | {id,name,status,vpcId,siteId,prefix,ipBlockId}]'
 ```
 
-Expect a Ready `FNN` VPC with routing profile `external`, ownership label `osacVirtualNetworkId=<vn>`, and one matching Ready prefix with `name=osac-<subnet>`. Each provider object has an owning OSAC network CR. These CRs replace the earlier pilot's separate network records.
+Expect a Ready `FNN` VPC with routing profile `external`, ownership label `osacVirtualNetworkId=<vn>`, and one matching Ready prefix with `name=osac-<subnet>` and `ipBlockId=<block>`. Each provider object has an owning OSAC network CR. These CRs replace the earlier pilot's separate network records.
 
 ## 5. Tenant · request the tray and log in
 
@@ -222,7 +238,7 @@ osac delete subnets "$subnet" && kubectl -n osac wait --for=delete "subnet/$sncr
 osac delete virtualnetworks "$vn" && kubectl -n osac wait --for=delete "virtualnetwork/$vncr" --timeout=15m
 ```
 
-**NICo hub.** Both queries should return `[]`. The onboarding default network has different IDs and remains available.
+**NICo hub.** Both queries should return `[]`. The onboarding default network has different IDs and remains available, and so does the tenant supernet block.
 
 ```bash
 nicocli --org ncx vpc-prefix list | jq --arg id "$prefix" '[.[] | select(.id == $id) | .id]'
