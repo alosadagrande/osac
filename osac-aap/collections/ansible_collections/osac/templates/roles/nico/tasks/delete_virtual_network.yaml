@@ -1,6 +1,6 @@
 ---
 - name: Reconcile the NICo VirtualNetwork
-  ansible.builtin.include_tasks: reconcile.yaml
+  ansible.builtin.include_tasks: run.yaml
   vars:
     nico_resource: "{{ virtual_network }}"
     nico_kind: VirtualNetwork

@@ -1,6 +1,6 @@
 ---
 - name: Reconcile the NICo Subnet
-  ansible.builtin.include_tasks: reconcile.yaml
+  ansible.builtin.include_tasks: run.yaml
   vars:
     nico_resource: "{{ subnet }}"
     nico_kind: Subnet

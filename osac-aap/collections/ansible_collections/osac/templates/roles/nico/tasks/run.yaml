@@ -1,0 +1,20 @@
+---
+# The operator copies the failure_reason artifact of a failed job into the
+# resource status, so the tenant sees why a network failed. The messages of
+# this role carry no secrets or other tenants' names.
+- name: Reconcile the NICo object and report why it failed
+  block:
+    - name: Reconcile the NICo object
+      ansible.builtin.include_tasks: reconcile.yaml
+  rescue:
+    - name: Publish the failure reason for the operator
+      ansible.builtin.set_stats:
+        data:
+          failure_reason: >-
+            {{ (ansible_failed_result.msg | default(ansible_failed_task.name | default('NICo network operation failed')))
+               | string | truncate(300) }}
+        per_host: false
+
+    - name: Fail the NICo network job
+      ansible.builtin.fail:
+        msg: "{{ ansible_failed_result.msg | default(ansible_failed_task.name | default('NICo network operation failed')) }}"
