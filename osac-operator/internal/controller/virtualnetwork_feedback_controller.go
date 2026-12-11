@@ -20,6 +20,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	clnt "sigs.k8s.io/controller-runtime/pkg/client"
@@ -68,7 +69,7 @@ func NewVirtualNetworkFeedbackReconciler(hubClient clnt.Client, grpcConn grpc.Cl
 		Save: func(ctx context.Context, remote *privatev1.VirtualNetwork) error {
 			_, err := vnClient.Update(ctx, privatev1.VirtualNetworksUpdateRequest_builder{
 				Object:     remote,
-				UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{feedbackStatusStatePath}},
+				UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{feedbackStatusStatePath, feedbackStatusMessagePath}},
 			}.Build())
 			return err
 		},
@@ -124,8 +125,13 @@ func syncVirtualNetworkPhase(ctx context.Context, obj *v1alpha1.VirtualNetwork, 
 		remote.GetStatus().SetState(privatev1.VirtualNetworkState_VIRTUAL_NETWORK_STATE_PENDING)
 	case v1alpha1.VirtualNetworkPhaseFailed:
 		remote.GetStatus().SetState(privatev1.VirtualNetworkState_VIRTUAL_NETWORK_STATE_FAILED)
+		// The API promises the failure details in status.message.
+		if ready := apimeta.FindStatusCondition(obj.Status.Conditions, v1alpha1.ConditionReady); ready != nil && ready.Message != "" {
+			remote.GetStatus().SetMessage(sanitizeFeedbackText(ready.Message))
+		}
 	case v1alpha1.VirtualNetworkPhaseReady:
 		remote.GetStatus().SetState(privatev1.VirtualNetworkState_VIRTUAL_NETWORK_STATE_READY)
+		remote.GetStatus().ClearMessage()
 	case v1alpha1.VirtualNetworkPhaseDeleting:
 		remote.GetStatus().SetState(privatev1.VirtualNetworkState_VIRTUAL_NETWORK_STATE_PENDING)
 	default:

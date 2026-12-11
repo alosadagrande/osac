@@ -496,13 +496,23 @@ func provisionStatusFromAAPJob(ctx context.Context, jobID string, job *aap.Job) 
 		}
 	}
 
-	// Populate error details if job failed
-	if status.State == v1alpha1.JobStateFailed && job.ResultTraceback != "" {
-		status.ErrorDetails = job.ResultTraceback
+	// Populate error details if job failed. A playbook can publish the reason
+	// it failed as the failure_reason artifact; otherwise AAP only reports a
+	// traceback for its own errors, not for a failed task.
+	if status.State == v1alpha1.JobStateFailed {
+		if reason, ok := status.Outputs[FailureReasonOutput].(string); ok && strings.TrimSpace(reason) != "" {
+			status.ErrorDetails = strings.TrimSpace(reason)
+		} else if job.ResultTraceback != "" {
+			status.ErrorDetails = job.ResultTraceback
+		}
 	}
 
 	return status
 }
+
+// FailureReasonOutput is the AAP artifact a failed job sets to explain why it
+// failed. It must not contain secrets: it is copied to the resource status.
+const FailureReasonOutput = "failure_reason"
 
 // mapAAPStatusToJobState converts AAP job status to JobState.
 func mapAAPStatusToJobState(aapStatus string) v1alpha1.JobState {

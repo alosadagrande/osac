@@ -256,6 +256,50 @@ var _ = Describe("VirtualNetworkFeedbackController", func() {
 			Expect(mockServer.updates[0].GetStatus().GetState()).To(Equal(privatev1.VirtualNetworkState_VIRTUAL_NETWORK_STATE_FAILED))
 		})
 
+		It("should sync the failure reason to the database message and clear it when Ready", func() {
+			ipv4Cidr := testIPv4CIDR
+			mockServer.addVirtualNetwork(&privatev1.VirtualNetwork{
+				Id:       vnetID,
+				Metadata: &privatev1.Metadata{Name: vnetName},
+				Spec: &privatev1.VirtualNetworkSpec{
+					NetworkClass: &privatev1.NetworkClassReference{Name: "nico"},
+					Ipv4Cidr:     &ipv4Cidr,
+				},
+				Status: &privatev1.VirtualNetworkStatus{State: privatev1.VirtualNetworkState_VIRTUAL_NETWORK_STATE_PENDING},
+			})
+			cr := &v1alpha1.VirtualNetwork{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      vnetName,
+					Namespace: vnetNamespace,
+					Labels:    map[string]string{osacVirtualNetworkIDLabel: vnetID},
+				},
+				Spec: v1alpha1.VirtualNetworkSpec{Region: "us-west-1", NetworkClass: "nico", IPv4CIDR: "10.0.0.0/16"},
+			}
+			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+			reason := "failed: VirtualNetwork CIDR 10.0.0.0/16 overlaps an existing VirtualNetwork"
+			cr.Status.Phase = v1alpha1.VirtualNetworkPhaseFailed
+			setReadyConditionFailed(&cr.Status.Conditions, reason)
+			Expect(k8sClient.Update(ctx, cr)).To(Succeed())
+			request := reconcile.Request{NamespacedName: types.NamespacedName{Name: vnetName, Namespace: vnetNamespace}}
+
+			_, err := reconciler.Reconcile(ctx, request)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(mockServer.updates).NotTo(BeEmpty())
+			failed := mockServer.updates[len(mockServer.updates)-1].GetStatus()
+			Expect(failed.GetState()).To(Equal(privatev1.VirtualNetworkState_VIRTUAL_NETWORK_STATE_FAILED))
+			Expect(failed.GetMessage()).To(Equal(reason))
+
+			Expect(k8sClient.Get(ctx, request.NamespacedName, cr)).To(Succeed())
+			cr.Status.Phase = v1alpha1.VirtualNetworkPhaseReady
+			setReadyConditionTrue(&cr.Status.Conditions)
+			Expect(k8sClient.Update(ctx, cr)).To(Succeed())
+			_, err = reconciler.Reconcile(ctx, request)
+			Expect(err).NotTo(HaveOccurred())
+			ready := mockServer.updates[len(mockServer.updates)-1].GetStatus()
+			Expect(ready.GetState()).To(Equal(privatev1.VirtualNetworkState_VIRTUAL_NETWORK_STATE_READY))
+			Expect(ready.HasMessage()).To(BeFalse())
+		})
+
 		It("should skip CRs without virtualnetwork-uuid label", func() {
 			cr := &v1alpha1.VirtualNetwork{
 				ObjectMeta: metav1.ObjectMeta{

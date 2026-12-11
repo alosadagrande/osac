@@ -541,6 +541,50 @@ var _ = Describe("AAPProvider", func() {
 			})
 		})
 
+		Context("when a failed job publishes its failure reason", func() {
+			BeforeEach(func() {
+				aapClient.getJobFunc = func(ctx context.Context, jobID string) (*aap.Job, error) {
+					return &aap.Job{
+						ID:              789,
+						Status:          "failed",
+						Started:         time.Date(2024, 1, 1, 12, 0, 0, 0, time.UTC),
+						Finished:        time.Date(2024, 1, 1, 12, 1, 0, 0, time.UTC),
+						ResultTraceback: "Error: Connection timeout",
+						Artifacts:       []byte(`{"failure_reason": " VirtualNetwork CIDR 10.182.1.0/25 overlaps an existing VirtualNetwork\n"}`),
+					}, nil
+				}
+			})
+
+			It("should prefer the reason over the traceback", func() {
+				instance := &v1alpha1.ComputeInstance{}
+				status, err := provider.GetProvisionStatus(ctx, instance, "789")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(status.State).To(Equal(v1alpha1.JobStateFailed))
+				Expect(status.MessageWithDetails()).To(Equal(
+					"failed: VirtualNetwork CIDR 10.182.1.0/25 overlaps an existing VirtualNetwork"))
+			})
+		})
+
+		Context("when a successful job publishes a failure reason", func() {
+			BeforeEach(func() {
+				aapClient.getJobFunc = func(ctx context.Context, jobID string) (*aap.Job, error) {
+					return &aap.Job{
+						ID:        789,
+						Status:    "successful",
+						Finished:  time.Date(2024, 1, 1, 12, 1, 0, 0, time.UTC),
+						Artifacts: []byte(`{"failure_reason": "stale"}`),
+					}, nil
+				}
+			})
+
+			It("should not report error details", func() {
+				instance := &v1alpha1.ComputeInstance{}
+				status, err := provider.GetProvisionStatus(ctx, instance, "789")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(status.ErrorDetails).To(BeEmpty())
+			})
+		})
+
 		Context("when job has error status", func() {
 			BeforeEach(func() {
 				aapClient.getJobFunc = func(ctx context.Context, jobID string) (*aap.Job, error) {
