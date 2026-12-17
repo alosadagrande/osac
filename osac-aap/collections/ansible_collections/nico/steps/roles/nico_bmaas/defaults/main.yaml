@@ -25,7 +25,13 @@ nico_bmaas_vpc_prefix_id: "{{ lookup('ansible.builtin.env', 'NICO_BMAAS_VPC_PREF
 nico_bmaas_fabric_managed: "{{ lookup('ansible.builtin.env', 'NICO_BMAAS_FNN_FABRIC_MANAGED') | default('false', true) | bool }}"
 nico_bmaas_resolve_osac_network: "{{ nico_bmaas_fabric_managed | bool }}"
 nico_bmaas_site_id: "{{ lookup('ansible.builtin.env', 'NICO_BMAAS_SITE_ID') }}"
-nico_bmaas_allow_unenforced_security_groups: "{{ lookup('ansible.builtin.env', 'NICO_BMAAS_PILOT_ALLOW_UNENFORCED_SECURITY_GROUPS') | default('false', true) | bool }}"
+# SecurityGroups of the BMI network attachment, enforced as one NICo NSG.
+nico_bmaas_security_group_refs: "{{ (bare_metal_instance.spec.networkAttachments | default([{}]))[0].securityGroupRefs | default([]) }}"
+nico_bmaas_security_groups: []
+# Site [network_security_group] max_network_security_group_size.
+nico_bmaas_nsg_max_rules: "{{ lookup('ansible.builtin.env', 'NICO_BMAAS_NSG_MAX_RULES') | default(200, true) | int }}"
+# NICo applies an attached NSG asynchronously, in minutes.
+nico_bmaas_nsg_timeout: 900
 # FLAT uses autoNetwork and no NICo Subnet/Prefix. Its expected CIDR must
 # match the bound OSAC Subnet and the site's HostInband address range.
 nico_bmaas_network_virtualization_type: "{{ lookup('ansible.builtin.env', 'NICO_BMAAS_NETWORK_VIRTUALIZATION_TYPE') | default('ETHERNET_VIRTUALIZER', true) }}"

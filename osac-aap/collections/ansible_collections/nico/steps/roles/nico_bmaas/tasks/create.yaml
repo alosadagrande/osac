@@ -31,20 +31,51 @@
         - nico_bmaas_expected_site_id | default('') | length > 0
         - (bare_metal_instance.metadata.annotations | default({})).get('osac.openshift.io/placement-target-id', '') == ''
 
-    - name: Reject SecurityGroups that the FNN pilot cannot enforce
+    - name: Reject SecurityGroups on a network that the NICo fabric manager does not own
       ansible.builtin.assert:
         that:
-          - nico_bmaas_allow_unenforced_security_groups | bool or (bare_metal_instance.spec.networkAttachments[0].securityGroupRefs | default([]) | length == 0)
-        fail_msg: SecurityGroup rules cannot yet be enforced on this bare-metal capacity; pilot override is required
-      when: nico_bmaas_resolve_osac_network | bool
+          - nico_bmaas_resolve_osac_network | bool or nico_bmaas_security_group_refs | length == 0
+        fail_msg: SecurityGroups are enforced only on a network provisioned by the NICo fabric manager
 
-    - name: Explain the pilot SecurityGroup override
-      ansible.builtin.debug:
-        msg: SecurityGroup references are accepted for this isolated pilot but are not enforced by NICo
+    # The module enforces the union of these groups as one NICo NSG.
+    - name: Read the SecurityGroups of the network attachment
+      kubernetes.core.k8s_info:
+        api_version: osac.openshift.io/v1alpha1
+        kind: SecurityGroup
+        namespace: "{{ bare_metal_instance.metadata.namespace }}"
+      register: nico_bmaas_osac_security_groups
       when:
         - nico_bmaas_resolve_osac_network | bool
-        - nico_bmaas_allow_unenforced_security_groups | bool
-        - bare_metal_instance.spec.networkAttachments[0].securityGroupRefs | default([]) | length > 0
+        - nico_bmaas_security_group_refs | length > 0
+
+    - name: Collect the referenced SecurityGroups
+      ansible.builtin.set_fact:
+        nico_bmaas_security_groups: >-
+          {{ nico_bmaas_security_groups + [{
+               'id': item.metadata.labels['osac.openshift.io/securitygroup-uuid'],
+               'virtualNetwork': item.spec.virtualNetwork | default(''),
+               'tenant': (item.metadata.annotations | default({})).get('osac.openshift.io/tenant', ''),
+               'phase': (item.status | default({})).get('phase', ''),
+               'ingress': item.spec.ingressRules | default([]),
+               'egress': item.spec.egressRules | default([])}] }}
+      loop: "{{ nico_bmaas_osac_security_groups.resources | default([]) }}"
+      loop_control:
+        label: "{{ item.metadata.name }}"
+      when: (item.metadata.labels | default({})).get('osac.openshift.io/securitygroup-uuid', '') in nico_bmaas_security_group_refs
+
+    - name: Verify the SecurityGroups belong to the tenant and to the Subnet's VirtualNetwork
+      ansible.builtin.assert:
+        that:
+          - nico_bmaas_security_groups | map(attribute='id') | unique | length == nico_bmaas_security_group_refs | unique | length
+          - nico_bmaas_security_groups | rejectattr('tenant', 'equalto', nico_bmaas_osac_tenant_id) | list | length == 0
+          - nico_bmaas_security_groups | rejectattr('phase', 'equalto', 'Ready') | list | length == 0
+          - >-
+            nico_bmaas_security_groups | rejectattr('virtualNetwork', 'equalto',
+            nico_bmaas_osac_subnet.resources[0].spec.virtualNetwork) | list | length == 0
+        fail_msg: A referenced SecurityGroup is missing, not Ready, owned by another tenant, or in another VirtualNetwork
+      when:
+        - nico_bmaas_resolve_osac_network | bool
+        - nico_bmaas_security_group_refs | length > 0
 
     - name: Read the referenced OSAC Subnet
       kubernetes.core.k8s_info:
@@ -168,6 +199,9 @@
         subnet_id: "{{ nico_bmaas_subnet_id }}"
         vpc_prefix_id: "{{ nico_bmaas_osac_subnet.resources[0].status.nico.vpcPrefixId if (nico_bmaas_fabric_managed | bool) else nico_bmaas_vpc_prefix_id }}"
         fnn_managed: "{{ (nico_bmaas_fabric_managed | bool) }}"
+        security_groups: "{{ nico_bmaas_security_groups }}"
+        nsg_max_rules: "{{ nico_bmaas_nsg_max_rules }}"
+        nsg_timeout: "{{ nico_bmaas_nsg_timeout }}"
         osac_tenant_id: "{{ nico_bmaas_osac_tenant_id }}"
         osac_virtual_network_id: >-
           {{ nico_bmaas_osac_vpc.resources[0].metadata.labels['osac.openshift.io/virtualnetwork-uuid']
@@ -196,6 +230,7 @@
           nicoIPAddress: "{{ nico_bmaas_result.ip_address }}"
           nicoVpcID: "{{ nico_bmaas_result.vpc_id }}"
           nicoVpcPrefixID: "{{ nico_bmaas_result.vpc_prefix_id }}"
+          nicoNetworkSecurityGroupID: "{{ nico_bmaas_result.nsg_id }}"
       no_log: false
 
   rescue:

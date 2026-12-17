@@ -25,6 +25,9 @@
     bmi_uid: "{{ bare_metal_instance.metadata.uid }}"
     instance_id: "{{ bare_metal_instance.status.nicoInstanceID }}"
     machine_id: "{{ bare_metal_instance.status.nicoMachineID | default('') }}"
+    # With a Site, the module also removes the BMI NSG once the Instance is gone.
+    site_id: "{{ nico_bmaas_site_id if (nico_bmaas_fabric_managed | bool) else '' }}"
+    nsg_timeout: "{{ nico_bmaas_nsg_timeout }}"
     timeout: "{{ nico_bmaas_delete_timeout }}"
     poll_interval: "{{ nico_bmaas_poll_interval }}"
   register: nico_bmaas_delete_result
