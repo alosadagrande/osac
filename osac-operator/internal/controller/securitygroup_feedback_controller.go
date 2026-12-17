@@ -20,6 +20,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	clnt "sigs.k8s.io/controller-runtime/pkg/client"
@@ -68,7 +69,7 @@ func NewSecurityGroupFeedbackReconciler(hubClient clnt.Client, grpcConn grpc.Cli
 		Save: func(ctx context.Context, remote *privatev1.SecurityGroup) error {
 			_, err := sgClient.Update(ctx, privatev1.SecurityGroupsUpdateRequest_builder{
 				Object:     remote,
-				UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{feedbackStatusStatePath}},
+				UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{feedbackStatusStatePath, feedbackStatusMessagePath}},
 			}.Build())
 			return err
 		},
@@ -122,8 +123,19 @@ func syncSecurityGroupPhase(ctx context.Context, obj *v1alpha1.SecurityGroup, re
 		remote.GetStatus().SetState(privatev1.SecurityGroupState_SECURITY_GROUP_STATE_PENDING)
 	case v1alpha1.SecurityGroupPhaseFailed:
 		remote.GetStatus().SetState(privatev1.SecurityGroupState_SECURITY_GROUP_STATE_FAILED)
+		// The API promises the failure details in status.message.
+		if ready := apimeta.FindStatusCondition(obj.Status.Conditions, v1alpha1.ConditionReady); ready != nil && ready.Message != "" {
+			remote.GetStatus().SetMessage(sanitizeFeedbackText(ready.Message))
+		}
 	case v1alpha1.SecurityGroupPhaseReady:
 		remote.GetStatus().SetState(privatev1.SecurityGroupState_SECURITY_GROUP_STATE_READY)
+		// A group accepted without enforcement says so; an enforced one has no message.
+		if ready := apimeta.FindStatusCondition(obj.Status.Conditions, v1alpha1.ConditionReady); ready != nil &&
+			ready.Reason == v1alpha1.ReasonNoOp && ready.Message != "" {
+			remote.GetStatus().SetMessage(sanitizeFeedbackText(ready.Message))
+		} else {
+			remote.GetStatus().ClearMessage()
+		}
 	case v1alpha1.SecurityGroupPhaseDeleting:
 		remote.GetStatus().SetState(privatev1.SecurityGroupState_SECURITY_GROUP_STATE_DELETING)
 	default:

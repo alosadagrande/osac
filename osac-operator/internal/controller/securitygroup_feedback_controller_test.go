@@ -28,6 +28,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	grpcstatus "google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/proto"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -242,6 +243,49 @@ var _ = Describe("SecurityGroupFeedbackController", func() {
 			Expect(mockServer.updates).To(HaveLen(1))
 			Expect(mockServer.updates[0].GetStatus().GetState()).To(Equal(privatev1.SecurityGroupState_SECURITY_GROUP_STATE_FAILED))
 		})
+
+		DescribeTable("should sync the Ready condition message that explains the state",
+			func(phase v1alpha1.SecurityGroupPhaseType, setCondition func(*[]metav1.Condition), expected string) {
+				mockServer.addSecurityGroup(&privatev1.SecurityGroup{
+					Id:       sgID,
+					Metadata: &privatev1.Metadata{Name: sgName},
+					Spec:     &privatev1.SecurityGroupSpec{VirtualNetwork: &privatev1.VirtualNetworkLocalReference{Name: testVnetRef}},
+					Status: &privatev1.SecurityGroupStatus{
+						State:   privatev1.SecurityGroupState_SECURITY_GROUP_STATE_PENDING,
+						Message: proto.String("stale message"),
+					},
+				})
+				cr := &v1alpha1.SecurityGroup{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      sgName,
+						Namespace: sgNamespace,
+						Labels:    map[string]string{osacSecurityGroupIDLabel: sgID},
+					},
+					Spec:   v1alpha1.SecurityGroupSpec{VirtualNetwork: testVnetRef},
+					Status: v1alpha1.SecurityGroupStatus{Phase: phase},
+				}
+				setCondition(&cr.Status.Conditions)
+				Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+
+				_, err := reconciler.Reconcile(ctx, reconcile.Request{
+					NamespacedName: types.NamespacedName{Name: sgName, Namespace: sgNamespace},
+				})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(mockServer.updates).To(HaveLen(1))
+				Expect(mockServer.updates[0].GetStatus().GetMessage()).To(Equal(expected))
+			},
+			Entry("failed with the job reason", v1alpha1.SecurityGroupPhaseFailed,
+				func(c *[]metav1.Condition) {
+					setReadyConditionFailed(c, "failed: SecurityGroup cannot be enforced on NICo: protocol ALL")
+				},
+				"failed: SecurityGroup cannot be enforced on NICo: protocol ALL"),
+			Entry("ready without enforcement", v1alpha1.SecurityGroupPhaseReady,
+				func(c *[]metav1.Condition) { setReadyConditionNoOp(c, "accepted without enforcement") },
+				"accepted without enforcement"),
+			Entry("ready and enforced", v1alpha1.SecurityGroupPhaseReady,
+				func(c *[]metav1.Condition) { setReadyConditionTrue(c) },
+				""),
+		)
 
 		It("should skip CRs without securitygroup-uuid label", func() {
 			cr := &v1alpha1.SecurityGroup{
