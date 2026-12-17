@@ -5,7 +5,7 @@
 - name: Reconcile the NICo object and report why it failed
   block:
     - name: Reconcile the NICo object
-      ansible.builtin.include_tasks: reconcile.yaml
+      ansible.builtin.include_tasks: "{{ nico_tasks | default('reconcile.yaml') }}"
   rescue:
     - name: Publish the failure reason for the operator
       ansible.builtin.set_stats:

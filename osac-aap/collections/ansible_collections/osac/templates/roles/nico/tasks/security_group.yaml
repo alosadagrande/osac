@@ -1,0 +1,28 @@
+---
+# NICo allows one NSG per Instance, so a BMI owns an NSG with the union of
+# its SecurityGroups. A rule change updates those NSGs; fulfillment forbids
+# changing the groups of a BMI and deleting a group that a BMI uses.
+- name: Read the SecurityGroups of the namespace
+  kubernetes.core.k8s_info:
+    api_version: osac.openshift.io/v1alpha1
+    kind: SecurityGroup
+    namespace: "{{ security_group.metadata.namespace }}"
+  register: nico_security_groups
+
+- name: Read the bare-metal instances of the namespace
+  kubernetes.core.k8s_info:
+    api_version: osac.openshift.io/v1alpha1
+    kind: BareMetalInstance
+    namespace: "{{ security_group.metadata.namespace }}"
+  register: nico_bare_metal_instances
+
+- name: Validate the SecurityGroup and refresh the NSGs of its bare-metal instances
+  nico.steps.security_group:
+    resource: "{{ security_group }}"
+    security_groups: "{{ nico_security_groups.resources }}"
+    bare_metal_instances: "{{ nico_bare_metal_instances.resources }}"
+  register: nico_security_group_result
+
+- name: Show the refreshed bare-metal instances
+  ansible.builtin.debug:
+    msg: "Updated the NICo NSG of {{ nico_security_group_result.refreshed | join(', ') | default('no bare-metal instance', true) }}"

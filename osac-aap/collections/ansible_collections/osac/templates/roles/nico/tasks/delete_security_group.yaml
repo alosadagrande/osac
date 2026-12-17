@@ -1,4 +1,6 @@
 ---
-- name: Complete removal of the pilot SecurityGroup
+# A SecurityGroup has no NICo object of its own: its rules live in the NSG of
+# each bare-metal instance, and fulfillment rejects deleting a group in use.
+- name: Complete removal of the SecurityGroup
   ansible.builtin.debug:
-    msg: The unenforced pilot SecurityGroup has no provider object to release.
+    msg: The SecurityGroup has no NICo object to release.
