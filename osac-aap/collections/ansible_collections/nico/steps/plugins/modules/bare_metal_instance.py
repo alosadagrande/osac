@@ -17,6 +17,12 @@ from urllib.parse import quote
 from ansible_collections.nico.steps.plugins.module_utils.fnn import (
     _stable_vpc_id, NicoClient, NicoError, NicoHTTPError, get_or_none,
 )
+from ansible_collections.nico.steps.plugins.module_utils.nsg import (
+    NsgTranslationError, translate_security_groups,
+)
+from ansible_collections.nico.steps.plugins.module_utils.nsg_api import (
+    attach_nsg, ensure_nsg, remove_nsg, stable_nsg_id,
+)
 import yaml
 from ansible.module_utils.basic import AnsibleModule
 
@@ -28,6 +34,9 @@ short_description: Manage an OSAC-owned NICo bare-metal Instance
 description:
   - Creates or adopts exactly one NICo Instance for a BMI UID.
   - Deletes an Instance and verifies its original Machine is unassigned Ready.
+  - With security_groups, enforces the union of the OSAC SecurityGroups as one
+    NICo NSG attached to the Ready Instance, and deletes that NSG after the
+    Instance is gone.
   - A create request is never retried after an uncertain outcome.
 options:
   state:
@@ -89,6 +98,22 @@ options:
     description: Attach to the VPC and exact prefix provisioned by the OSAC fabric manager.
     type: bool
     default: false
+  security_groups:
+    description:
+      - OSAC SecurityGroups of the BMI network attachment, each with C(id),
+        C(ingress) and C(egress) rules as in the SecurityGroup CR.
+      - Omit or leave empty to manage no NSG.
+    type: list
+    elements: dict
+    default: []
+  nsg_max_rules:
+    description: Site C(max_network_security_group_size), the DPU rule budget of one NSG.
+    type: int
+    default: 200
+  nsg_timeout:
+    description: Seconds to wait for NICo to apply the NSG, and to release it on delete.
+    type: int
+    default: 900
   osac_tenant_id:
     type: str
   osac_virtual_network_id:
@@ -358,6 +383,15 @@ def ensure_present(client, progress=None):
         raise NicoError("operating_system_id is required")
     # Validate tenant input before any NICo call, including network creation.
     user_data = compose_user_data(params["user_data"], params["ssh_public_key"])
+    nsg_body = None
+    if params.get("security_groups"):
+        if not params.get("fnn_managed"):
+            raise NicoError("SecurityGroups are enforced only on a fabric-managed FNN network")
+        try:
+            nsg_body = translate_security_groups(params["bmi_uid"], params["security_groups"],
+                                                 params["site_id"], params["nsg_max_rules"])
+        except NsgTranslationError as exc:
+            raise NicoError(f"SecurityGroups cannot be enforced on NICo: {exc}") from exc
     if params.get("fnn_managed"):
         if params["network_virtualization_type"] != "FNN":
             raise NicoError("fabric-managed FNN requires an existing VPC and Prefix")
@@ -457,10 +491,25 @@ def ensure_present(client, progress=None):
     machine_id = instance.get("machineId")
     if not machine_id:
         raise NicoError("Ready NICo Instance has no Machine ID")
+    nsg_id = ""
+    if nsg_body is not None:
+        # Attach only to a Ready Instance: an NSG during provisioning can block
+        # PXE, the image download and the phone-home.
+        progress["machine_id"] = machine_id
+        nsg_id = ensure_nsg(client, stable_nsg_id(params["tenant_id"], params["bmi_uid"], params["site_id"]), nsg_body)
+        attach_nsg(client, instance_id, nsg_id, params["nsg_timeout"], params["poll_interval"])
     return {"changed": changed, "instance_id": instance_id, "machine_id": machine_id,
             "vpc_id": params["vpc_id"], "vpc_prefix_id": params["vpc_prefix_id"],
-            "ip_address": address,
+            "ip_address": address, "nsg_id": nsg_id,
             "status": instance["status"]}
+
+
+def _release_nsg(client):
+    # The BMI NSG is free once its Instance is gone; NICo returns 412 before.
+    params = client.params
+    if params.get("site_id"):
+        remove_nsg(client, stable_nsg_id(params["tenant_id"], params["bmi_uid"], params["site_id"]),
+                   params["bmi_uid"], params["nsg_timeout"], params["poll_interval"])
 
 
 def ensure_absent(client):
@@ -480,6 +529,7 @@ def ensure_absent(client):
         if instance is None and not machine_id:
             # The create failed before NICo assigned a Machine, so the Instance
             # never held a tray and its absence completes the cleanup.
+            _release_nsg(client)
             return {"changed": changed, "instance_id": instance_id, "machine_id": "", "status": "Released"}
         if instance is None:
             machine = get_or_none(client, "provider", machine_path(machine_id))
@@ -489,6 +539,7 @@ def ensure_absent(client):
                 # Machine GET includes aggregate health. The separate health-report
                 # endpoint is diagnostic and may be unavailable during cleanup.
                 if not machine_has_blocking_health_alert(machine):
+                    _release_nsg(client)
                     return {"changed": changed, "instance_id": instance_id, "machine_id": machine_id,
                             "status": "Released"}
         if time.monotonic() >= deadline:
@@ -511,6 +562,8 @@ def main():
         target_machine_id=dict(type="str", default=""),
         subnet_id=dict(type="str", default=""), vpc_prefix_id=dict(type="str", default=""),
         fnn_managed=dict(type="bool", default=False),
+        security_groups=dict(type="list", elements="dict", default=[]),
+        nsg_max_rules=dict(type="int", default=200), nsg_timeout=dict(type="int", default=900),
         osac_tenant_id=dict(type="str", default=""),
         osac_virtual_network_id=dict(type="str", default=""),
         osac_subnet_id=dict(type="str", default=""),

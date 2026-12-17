@@ -343,3 +343,103 @@ def test_virtual_network_from_an_earlier_release_can_be_deleted():
     legacy = {key: vpc[key] for key in ("siteId", "tenantId", "vpcId")}
     manager().reconcile(client, "VirtualNetwork", "absent", legacy)
     assert client.vpc is None
+
+
+def test_bmi_enforces_its_security_groups_and_releases_the_nsg():
+    class NsgInstanceClient(FakeClient):
+        """The Instance becomes Ready; an attached NSG is applied on the next read."""
+
+        def __init__(self, parameters):
+            super().__init__(parameters)
+            self.nsgs = {}
+            self.instance = None
+
+        def request(self, scope, method, path, body=None):
+            if (method, path) == ("GET", "instance/type/type-id"):
+                return 200, {"siteId": "site-id", "status": "Ready"}
+            if (method, path) == ("GET", "operating-system/os-id"):
+                return 200, {
+                    "id": "os-id", "status": "Ready", "type": "TemplatedIpxe",
+                    "ipxeTemplateParameters": [{"value": "nocloud-net;s=${tenant-cloudinit-url}"}],
+                    "siteAssociations": [{"site": {"id": "site-id"}, "status": "Synced"}],
+                }
+            if (method, path) == ("GET", "instance?name=osac-bmi-uid"):
+                return 200, []
+            if (method, path) == ("POST", "instance"):
+                self.posts.append((path, body))
+                self.instance = {
+                    "id": "instance-id", "status": "Ready", "tenantId": "nico-tenant-id",
+                    "vpcId": self.vpc["id"], "instanceTypeId": "type-id", "machineId": "machine-id",
+                    "labels": {"osacBmiUid": "bmi-uid"}, "networkSecurityGroupId": None,
+                    "interfaces": [{"vpcPrefixId": "prefix-id", "ipAddresses": ["10.182.1.17"]}],
+                }
+                return 201, {"id": "instance-id"}
+            if path == "instance/instance-id":
+                if self.instance is None:
+                    raise nico.NicoHTTPError(404, "not found")
+                if method == "PATCH":
+                    self.posts.append(("instance-nsg", body))
+                    self.instance["networkSecurityGroupId"] = body["networkSecurityGroupId"]
+                    self.instance["networkSecurityGroupPropagationDetails"] = {"status": "Synchronizing"}
+                elif method == "DELETE":
+                    self.instance = None
+                    return 202, None
+                elif self.instance.get("networkSecurityGroupId"):
+                    self.instance["networkSecurityGroupPropagationDetails"] = {
+                        "status": "Synchronized", "detailedStatus": "Full"}
+                return 200, self.instance
+            if (method, path) == ("GET", "machine/machine-id"):
+                assert scope == "provider"
+                return 200, {"id": "machine-id", "status": "Ready", "instanceId": None, "health": {"alerts": []}}
+            if path.startswith("network-security-group"):
+                key = path.partition("/")[2]
+                if method == "POST":
+                    self.posts.append((path, body))
+                    self.nsgs[body["id"]] = {**body, "tenantId": "nico-tenant-id", "status": "Pending"}
+                    return 201, self.nsgs[body["id"]]
+                if key not in self.nsgs:
+                    raise nico.NicoHTTPError(404, "not found")
+                if method == "DELETE":
+                    if self.instance:
+                        raise nico.NicoHTTPError(412, "attached")
+                    del self.nsgs[key]
+                    return 202, None
+                return 200, self.nsgs[key]
+            return super().request(scope, method, path, body)
+
+    client = NsgInstanceClient(params(
+        name="osac-bmi-uid", bmi_uid="bmi-uid", instance_type_id="type-id",
+        target_machine_id="", fnn_managed=True, network_virtualization_type="FNN",
+        operating_system_id="os-id", user_data="", ssh_public_key="",
+        phone_home_enabled=True, instance_id="", machine_id="", create_allowed=True,
+        nsg_max_rules=200, nsg_timeout=5,
+        security_groups=[{"id": "sg-ssh", "ingress": [
+            {"protocol": "tcp", "portFrom": 22, "portTo": 22, "sourceCidr": "10.180.0.0/16"}]}]))
+    original_request = client.request
+
+    def request(scope, method, path, body=None):
+        # The machine lookup on delete uses the provider scope.
+        if path == "machine/machine-id":
+            return original_request("provider", method, path, body)
+        assert scope == "tenant", (scope, method, path)
+        return original_request(scope, method, path, body)
+
+    vpc = manager().reconcile(client, "VirtualNetwork", "present", {})
+    subnet = manager().reconcile(client, "Subnet", "present", {}, vpc)
+    client.params.update(vpc_id=subnet["vpcId"], vpc_prefix_id=subnet["vpcPrefixId"], ip_block_id=vpc["ipBlockId"])
+    client.posts.clear()
+    client.request = request
+
+    result = nico.ensure_present(client)
+
+    nsg_id = nico.stable_nsg_id("nico-tenant-id", "bmi-uid", "site-id")
+    assert result["nsg_id"] == nsg_id
+    # The NSG is created and attached only after the Instance is Ready.
+    assert [path for path, _ in client.posts] == ["instance", "network-security-group", "instance-nsg"]
+    assert client.posts[0][1].get("networkSecurityGroupId") is None
+    assert client.nsgs[nsg_id]["rules"][0]["sourcePrefix"] == "10.180.0.0/16"
+
+    client.params.update(instance_id="instance-id", machine_id="machine-id")
+    nico.ensure_absent(client)
+    assert client.instance is None
+    assert client.nsgs == {}
