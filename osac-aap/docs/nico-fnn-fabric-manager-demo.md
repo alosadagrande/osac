@@ -112,8 +112,13 @@ osac create virtualnetwork --name "$demo-vpc" --ipv4-cidr "$cidr" &&
 ```bash
 osac create subnet --name "$demo-subnet" --virtual-network "$demo-vpc" --ipv4-cidr "$cidr" &&
   wait_state subnets "$demo-subnet" SUBNET_STATE_READY
+read -rp 'CIDR that may SSH to the tray (the address the tray sees for the pilot VM): ' ssh_cidr
 osac create securitygroup --name "$demo-sg" --virtual-network "$demo-vpc" \
-  --egress protocol=all,ipv4-cidr=0.0.0.0/0 &&
+  --ingress "protocol=tcp,port-from=22,port-to=22,ipv4-cidr=$ssh_cidr" \
+  --egress protocol=tcp,port-from=80,port-to=80,ipv4-cidr=0.0.0.0/0 \
+  --egress protocol=tcp,port-from=443,port-to=443,ipv4-cidr=0.0.0.0/0 \
+  --egress protocol=udp,port-from=53,port-to=53,ipv4-cidr=0.0.0.0/0 \
+  --egress protocol=icmp,ipv4-cidr=0.0.0.0/0 &&
   wait_state securitygroups "$demo-sg" SECURITY_GROUP_STATE_READY
 vn=$(osac get virtualnetworks "$demo-vpc" -o json | jq -er .id)
 subnet=$(osac get subnets "$demo-subnet" -o json | jq -er .id)
@@ -122,7 +127,13 @@ sg=$(osac get securitygroups "$demo-sg" -o json | jq -er .id)
 
 Here the Subnet uses the whole VirtualNetwork CIDR. A Subnet can also be any range inside it, for example `10.182.1.16/28`; a range outside the VirtualNetwork fails. A VirtualNetwork outside the supernet, or overlapping an older one, reaches `VIRTUAL_NETWORK_STATE_FAILED` before NICo creates anything for it.
 
-The isolated pilot accepts the required security group with an explicit no-op condition. Its rules have no NICo enforcement. VM and cluster attachments to this site's FNN subnet are outside the implemented path.
+NICo enforces the security group on the tray's DPU as one NSG per bare-metal instance, the union of its groups, attached once the instance is Ready. NICo makes only egress TCP/UDP rules with ports stateful, so:
+
+- every ingress rule gets a reply rule (egress from the same ports to the same CIDR), and egress ICMP gets an inbound ICMP reply rule;
+- a rule with protocol `all`, or TCP/UDP without ports, cannot be enforced: the security group reaches `SECURITY_GROUP_STATE_FAILED` and `osac describe securitygroup` shows why. The NetworkClass default group (`egress all`) is such a group;
+- one NSG expands to at most 200 DPU rules (ports × prefixes, reply rules included).
+
+VM and cluster attachments to this site's FNN subnet are outside the implemented path.
 
 ## 4. Admin and site operator · prove the network exists before compute
 
