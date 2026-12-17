@@ -100,7 +100,7 @@ def test_union_of_groups_and_labels():
     assert body["name"] == "osac-bmi-uid"
     assert body["labels"]["osacOwnerId"] == "bmi-uid"
     assert body["labels"]["osacOwnerKind"] == "baremetalinstance"
-    assert body["labels"]["osacSgRefs"] == "sg-a,sg-b"
+    assert len(body["labels"]["osacSgRefsHash"]) == 16
     assert len(body["rules"]) == 3  # ssh-in + reply + http-out
 
 
@@ -209,3 +209,42 @@ def test_empty_union_translates_to_deny_all():
 
 def test_module_constants():
     assert nsg.MAX_EXPANDED_RULES == 200
+
+
+# --- SecurityGroup CR shape ------------------------------------------------
+
+
+def test_cr_rules_use_source_and_destination_cidr():
+    # The role reads SecurityGroup CRs: lowercase protocols and the peer CIDR
+    # in sourceCidr (ingress) or destinationCidr (egress).
+    body = sg(
+        [
+            {
+                "id": "sg-a",
+                "ingress": [{"protocol": "tcp", "portFrom": 22, "portTo": 22, "sourceCidr": "10.180.0.0/16"}],
+                "egress": [{"protocol": "udp", "portFrom": 53, "portTo": 53, "destinationCidr": "10.0.0.0/8"}],
+            }
+        ]
+    )
+    assert by_name(body["rules"], "sg0-in")["sourcePrefix"] == "10.180.0.0/16"
+    assert by_name(body["rules"], "sg0-in-reply")["destinationPrefix"] == "10.180.0.0/16"
+    assert by_name(body["rules"], "sg1-out")["destinationPrefix"] == "10.0.0.0/8"
+    assert by_name(body["rules"], "sg1-out")["protocol"] == "UDP"
+
+
+def test_cr_rule_without_its_peer_cidr_rejects():
+    with pytest.raises(NsgTranslationError, match="'None' is not a valid CIDR"):
+        sg([{"id": "sg-a", "ingress": [{"protocol": "tcp", "portFrom": 22, "portTo": 22, "destinationCidr": "10.0.0.0/8"}]}])
+
+
+def test_group_order_does_not_change_the_body():
+    a = {"id": "sg-a", "ingress": [{"protocol": "tcp", "portFrom": 22, "portTo": 22, "sourceCidr": "10.0.0.0/8"}]}
+    b = {"id": "sg-b", "egress": [{"protocol": "tcp", "portFrom": 443, "portTo": 443, "destinationCidr": "0.0.0.0/0"}]}
+    assert sg([a, b]) == sg([b, a])
+
+
+def test_labels_stay_within_the_nico_value_limit():
+    groups = [{"id": f"01a26218-e82a-7256-a20d-6585150000{index:02d}"} for index in range(20)]
+    body = sg(groups)
+    assert all(len(value) <= 255 for value in body["labels"].values())
+    assert sg(groups[:19])["labels"]["osacSgRefsHash"] != body["labels"]["osacSgRefsHash"]

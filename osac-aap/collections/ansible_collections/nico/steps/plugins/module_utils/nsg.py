@@ -21,6 +21,7 @@ translated exactly rejects the whole group ("apply exactly or fail").
 from __future__ import annotations
 
 from collections.abc import Iterable
+from hashlib import sha256
 from ipaddress import ip_network
 from typing import Any
 
@@ -51,12 +52,17 @@ def _pick(rule: dict[str, Any], *names: str, default: Any = None) -> Any:
     return default
 
 
-def _normalize_rule(rule: dict[str, Any]) -> tuple[str, str | None, int | None, int | None]:
-    """Return (protocol, cidr, port_from, port_to) from a CR/REST rule dict."""
+def _normalize_rule(rule: dict[str, Any], direction: str) -> tuple[str, str | None, int | None, int | None]:
+    """Return (protocol, cidr, port_from, port_to) from a CR/REST rule dict.
+
+    The SecurityGroup CR keeps the peer CIDR in sourceCidr for ingress rules
+    and in destinationCidr for egress rules; the API uses ipv4_cidr.
+    """
     protocol = str(_pick(rule, "protocol", "Protocol", default="")).upper()
     if protocol.startswith("PROTOCOL_"):
         protocol = protocol[len("PROTOCOL_") :]
-    cidr = _pick(rule, "ipv4Cidr", "ipv4_cidr", "cidr")
+    peer = "sourceCidr" if direction == "ingress" else "destinationCidr"
+    cidr = _pick(rule, peer, "ipv4Cidr", "ipv4_cidr", "cidr")
     port_from = _pick(rule, "portFrom", "port_from")
     port_to = _pick(rule, "portTo", "port_to", default=port_from)
     return protocol, cidr, port_from, port_to
@@ -126,7 +132,7 @@ def translate_rules(bmi_rules: Iterable[dict[str, Any]], prefix: str = "sg") -> 
     generated: list[dict[str, Any]] = []
     for index, entry in enumerate(bmi_rules):
         direction = entry["direction"]
-        protocol, cidr, port_from, port_to = _normalize_rule(entry["rule"])
+        protocol, cidr, port_from, port_to = _normalize_rule(entry["rule"], direction)
         reason = _validate(protocol, cidr, port_from, port_to)
         if reason:
             errors.append(f"{direction} rule #{index}: {reason}")
@@ -216,7 +222,9 @@ def translate_security_groups(
     """
     entries: list[dict[str, Any]] = []
     sg_ids: list[str] = []
-    for group_index, group in enumerate(security_groups):
+    # Sort by ID so the same set of groups gives the same body in any order.
+    groups = sorted(security_groups, key=lambda group: str(group.get("id", group.get("name", ""))))
+    for group_index, group in enumerate(groups):
         sg_ids.append(str(group.get("id", group.get("name", f"sg{group_index}"))))
         for direction in ("ingress", "egress"):
             for rule in group.get(direction, []) or []:
@@ -229,7 +237,10 @@ def translate_security_groups(
         )
     body: dict[str, Any] = {
         "name": f"osac-{bmi_uid}",
-        "labels": {"osacOwnerId": bmi_uid, "osacOwnerKind": "baremetalinstance", "osacSgRefs": ",".join(sg_ids)},
+        # NICo limits a label value to 255 characters, which a list of seven
+        # UUIDs exceeds: keep a digest that changes with the set of groups.
+        "labels": {"osacOwnerId": bmi_uid, "osacOwnerKind": "baremetalinstance",
+                   "osacSgRefsHash": sha256(",".join(sg_ids).encode()).hexdigest()[:16]},
         "statefulEgress": True,
         "rules": rules,
     }
