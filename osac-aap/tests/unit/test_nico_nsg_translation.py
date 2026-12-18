@@ -52,11 +52,11 @@ def test_ingress_tcp_synthesizes_scoped_reply():
         [{"id": "sg-a", "ingress": [{"protocol": "TCP", "portFrom": 22, "portTo": 22, "ipv4Cidr": "10.180.0.0/16"}]}]
     )
     assert len(body["rules"]) == 2
-    incoming = by_name(body["rules"], "sg0-in")
+    incoming = by_name(body["rules"], "g0-r0-in")
     assert incoming["direction"] == "INGRESS"
     assert incoming["sourcePrefix"] == "10.180.0.0/16"
     assert incoming["destinationPortRange"] == "22-22"
-    reply = by_name(body["rules"], "sg0-in-reply")
+    reply = by_name(body["rules"], "g0-r0-in-reply")
     assert reply["direction"] == "EGRESS"
     assert reply["sourcePortRange"] == "22-22"
     # Bounded deviation: the reply leg only reaches the trusted CIDR.
@@ -67,10 +67,10 @@ def test_ingress_tcp_synthesizes_scoped_reply():
 def test_ingress_icmp_synthesizes_icmp_reply():
     body = sg([{"id": "sg-a", "ingress": [{"protocol": "ICMP", "ipv4Cidr": "10.180.0.0/16"}]}])
     assert len(body["rules"]) == 2
-    incoming = by_name(body["rules"], "sg0-in")
+    incoming = by_name(body["rules"], "g0-r0-in")
     assert incoming["protocol"] == "ICMP"
     assert incoming["direction"] == "INGRESS"
-    reply = by_name(body["rules"], "sg0-in-reply")
+    reply = by_name(body["rules"], "g0-r0-in-reply")
     assert reply["protocol"] == "ICMP"
     assert reply["direction"] == "EGRESS"
     assert reply["destinationPrefix"] == "10.180.0.0/16"
@@ -79,10 +79,10 @@ def test_ingress_icmp_synthesizes_icmp_reply():
 def test_egress_icmp_synthesizes_inbound_reply():
     body = sg([{"id": "sg-a", "egress": [{"protocol": "ICMP", "ipv4Cidr": "10.180.0.0/16"}]}])
     assert len(body["rules"]) == 2
-    out = by_name(body["rules"], "sg0-out")
+    out = by_name(body["rules"], "g0-r0-out")
     assert out["direction"] == "EGRESS"
     assert out["destinationPrefix"] == "10.180.0.0/16"
-    reply = by_name(body["rules"], "sg0-out-reply")
+    reply = by_name(body["rules"], "g0-r0-out-reply")
     assert reply["direction"] == "INGRESS"
     assert reply["sourcePrefix"] == "10.180.0.0/16"
 
@@ -100,7 +100,9 @@ def test_union_of_groups_and_labels():
     assert body["name"] == "osac-bmi-uid"
     assert body["labels"]["osacOwnerId"] == "bmi-uid"
     assert body["labels"]["osacOwnerKind"] == "baremetalinstance"
-    assert len(body["labels"]["osacSgRefsHash"]) == 16
+    assert body["labels"] == {"osacOwnerId": "bmi-uid", "osacOwnerKind": "baremetalinstance"}
+    assert body["description"] == "OSAC SecurityGroups: g0=sg-a g1=sg-b"
+    assert [rule["name"] for rule in body["rules"]] == ["g0-r0-in", "g0-r0-in-reply", "g1-r0-out"]
     assert len(body["rules"]) == 3  # ssh-in + reply + http-out
 
 
@@ -226,10 +228,10 @@ def test_cr_rules_use_source_and_destination_cidr():
             }
         ]
     )
-    assert by_name(body["rules"], "sg0-in")["sourcePrefix"] == "10.180.0.0/16"
-    assert by_name(body["rules"], "sg0-in-reply")["destinationPrefix"] == "10.180.0.0/16"
-    assert by_name(body["rules"], "sg1-out")["destinationPrefix"] == "10.0.0.0/8"
-    assert by_name(body["rules"], "sg1-out")["protocol"] == "UDP"
+    assert by_name(body["rules"], "g0-r0-in")["sourcePrefix"] == "10.180.0.0/16"
+    assert by_name(body["rules"], "g0-r0-in-reply")["destinationPrefix"] == "10.180.0.0/16"
+    assert by_name(body["rules"], "g0-r1-out")["destinationPrefix"] == "10.0.0.0/8"
+    assert by_name(body["rules"], "g0-r1-out")["protocol"] == "UDP"
 
 
 def test_cr_rule_without_its_peer_cidr_rejects():
@@ -243,8 +245,17 @@ def test_group_order_does_not_change_the_body():
     assert sg([a, b]) == sg([b, a])
 
 
-def test_labels_stay_within_the_nico_value_limit():
-    groups = [{"id": f"01a26218-e82a-7256-a20d-6585150000{index:02d}"} for index in range(20)]
+def test_description_lists_the_groups_within_the_nico_limit():
+    groups = [{"id": f"01a26218-e82a-7256-a20d-6585150000{index:02d}"} for index in range(40)]
     body = sg(groups)
+    assert len(body["description"]) <= 1024
+    assert body["description"].startswith("OSAC SecurityGroups: g0=01a26218-e82a-7256-a20d-658515000000 g1=")
+    assert body["description"].endswith(" more)")
     assert all(len(value) <= 255 for value in body["labels"].values())
-    assert sg(groups[:19])["labels"]["osacSgRefsHash"] != body["labels"]["osacSgRefsHash"]
+
+
+def test_rejection_names_the_security_group_and_rule():
+    with pytest.raises(NsgTranslationError, match="SecurityGroup sg-b egress rule 1: protocol ALL"):
+        sg([{"id": "sg-a", "ingress": [{"protocol": "icmp", "sourceCidr": "10.0.0.0/8"}]},
+            {"id": "sg-b", "egress": [{"protocol": "icmp", "destinationCidr": "0.0.0.0/0"},
+                                      {"protocol": "all", "destinationCidr": "0.0.0.0/0"}]}])

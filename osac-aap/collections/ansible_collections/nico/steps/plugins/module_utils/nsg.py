@@ -21,7 +21,6 @@ translated exactly rejects the whole group ("apply exactly or fail").
 from __future__ import annotations
 
 from collections.abc import Iterable
-from hashlib import sha256
 from ipaddress import ip_network
 from typing import Any
 
@@ -39,6 +38,8 @@ _UDP = "UDP"
 _ICMP = "ICMP"
 _KNOWN_PROTOCOLS = frozenset({_TCP, _UDP, _ICMP})
 _ANY_PREFIX = "0.0.0.0/0"
+#: NICo limits an NSG description to 1024 characters.
+_DESCRIPTION_MAX = 1024
 
 
 class NsgTranslationError(Exception):
@@ -132,17 +133,19 @@ def translate_rules(bmi_rules: Iterable[dict[str, Any]], prefix: str = "sg") -> 
     generated: list[dict[str, Any]] = []
     for index, entry in enumerate(bmi_rules):
         direction = entry["direction"]
+        # g<group>-r<rule> names point at the OSAC SecurityGroup and its rule.
+        base = entry.get("name", f"{prefix}{index}")
         protocol, cidr, port_from, port_to = _normalize_rule(entry["rule"], direction)
         reason = _validate(protocol, cidr, port_from, port_to)
         if reason:
-            errors.append(f"{direction} rule #{index}: {reason}")
+            errors.append(f"{entry.get('source', f'{direction} rule #{index}')}: {reason}")
             continue
         priority = _PRIORITY_START + _PRIORITY_STEP * (len(generated) + 1)
         if direction == "ingress":
             if protocol in (_TCP, _UDP):
                 generated.append(
                     _rule(
-                        f"{prefix}{index}-in",
+                        f"{base}-in",
                         "INGRESS",
                         protocol,
                         priority,
@@ -155,7 +158,7 @@ def translate_rules(bmi_rules: Iterable[dict[str, Any]], prefix: str = "sg") -> 
                 # the destination scoped to the trusted source CIDR.
                 generated.append(
                     _rule(
-                        f"{prefix}{index}-in-reply",
+                        f"{base}-in-reply",
                         "EGRESS",
                         protocol,
                         priority + 1,
@@ -165,16 +168,16 @@ def translate_rules(bmi_rules: Iterable[dict[str, Any]], prefix: str = "sg") -> 
                     )
                 )
             else:
-                generated.append(_rule(f"{prefix}{index}-in", "INGRESS", _ICMP, priority, str(cidr), _ANY_PREFIX))
+                generated.append(_rule(f"{base}-in", "INGRESS", _ICMP, priority, str(cidr), _ANY_PREFIX))
                 generated.append(
-                    _rule(f"{prefix}{index}-in-reply", "EGRESS", _ICMP, priority + 1, _ANY_PREFIX, str(cidr))
+                    _rule(f"{base}-in-reply", "EGRESS", _ICMP, priority + 1, _ANY_PREFIX, str(cidr))
                 )
         else:
             if protocol in (_TCP, _UDP):
                 # Reflexive: the reply returns through statefulEgress.
                 generated.append(
                     _rule(
-                        f"{prefix}{index}-out",
+                        f"{base}-out",
                         "EGRESS",
                         protocol,
                         priority,
@@ -185,9 +188,9 @@ def translate_rules(bmi_rules: Iterable[dict[str, Any]], prefix: str = "sg") -> 
                 )
             else:
                 # Egress ICMP is not stateful: synthesize the inbound reply.
-                generated.append(_rule(f"{prefix}{index}-out", "EGRESS", _ICMP, priority, _ANY_PREFIX, str(cidr)))
+                generated.append(_rule(f"{base}-out", "EGRESS", _ICMP, priority, _ANY_PREFIX, str(cidr)))
                 generated.append(
-                    _rule(f"{prefix}{index}-out-reply", "INGRESS", _ICMP, priority + 1, str(cidr), _ANY_PREFIX)
+                    _rule(f"{base}-out-reply", "INGRESS", _ICMP, priority + 1, str(cidr), _ANY_PREFIX)
                 )
     if errors:
         raise NsgTranslationError("; ".join(errors))
@@ -204,6 +207,21 @@ def translate_rules(bmi_rules: Iterable[dict[str, Any]], prefix: str = "sg") -> 
         rule["priority"] = _PRIORITY_START + _PRIORITY_STEP * (position + 1)
     expansion = sum(_rule_expansion(rule) for rule in unique)
     return unique, expansion
+
+
+def _describe(sg_ids: list[str]) -> str:
+    """Map each g<N> rule prefix to its OSAC SecurityGroup ID.
+
+    The description is informational: the BMI keeps the authoritative list.
+    A label cannot hold it (255 characters per value, 10 labels per object).
+    """
+    text = "OSAC SecurityGroups:"
+    for index, sg_id in enumerate(sg_ids):
+        item = f" g{index}={sg_id}"
+        if len(text) + len(item) > _DESCRIPTION_MAX - 16:
+            return text + f" (+{len(sg_ids) - index} more)"
+        text += item
+    return text
 
 
 def translate_security_groups(
@@ -225,10 +243,14 @@ def translate_security_groups(
     # Sort by ID so the same set of groups gives the same body in any order.
     groups = sorted(security_groups, key=lambda group: str(group.get("id", group.get("name", ""))))
     for group_index, group in enumerate(groups):
-        sg_ids.append(str(group.get("id", group.get("name", f"sg{group_index}"))))
+        sg_id = str(group.get("id", group.get("name", f"sg{group_index}")))
+        sg_ids.append(sg_id)
+        rule_index = 0
         for direction in ("ingress", "egress"):
             for rule in group.get(direction, []) or []:
-                entries.append({"direction": direction, "rule": rule})
+                entries.append({"direction": direction, "rule": rule, "name": f"g{group_index}-r{rule_index}",
+                                "source": f"SecurityGroup {sg_id} {direction} rule {rule_index}"})
+                rule_index += 1
     rules, expansion = translate_rules(entries)
     if expansion > max_expanded_rules:
         raise NsgTranslationError(
@@ -237,10 +259,8 @@ def translate_security_groups(
         )
     body: dict[str, Any] = {
         "name": f"osac-{bmi_uid}",
-        # NICo limits a label value to 255 characters, which a list of seven
-        # UUIDs exceeds: keep a digest that changes with the set of groups.
-        "labels": {"osacOwnerId": bmi_uid, "osacOwnerKind": "baremetalinstance",
-                   "osacSgRefsHash": sha256(",".join(sg_ids).encode()).hexdigest()[:16]},
+        "description": _describe(sg_ids),
+        "labels": {"osacOwnerId": bmi_uid, "osacOwnerKind": "baremetalinstance"},
         "statefulEgress": True,
         "rules": rules,
     }

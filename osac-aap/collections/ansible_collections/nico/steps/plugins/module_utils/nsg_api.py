@@ -45,6 +45,7 @@ def _matches(nsg, body):
     return (sorted(_rule_key(rule) for rule in nsg.get("rules") or []) ==
             sorted(_rule_key(rule) for rule in body["rules"]) and
             bool(nsg.get("statefulEgress")) == bool(body["statefulEgress"]) and
+            (nsg.get("description") or "") == body.get("description", "") and
             all(labels.get(key) == value for key, value in body["labels"].items()))
 
 
@@ -75,7 +76,8 @@ def ensure_nsg(client, nsg_id, body):
             raise NicoError(f"NICo NSG {nsg_id} is absent after create")
     _check_owner(nsg, nsg_id, body, client.params["tenant_id"])
     if not _matches(nsg, body):
-        client.request("tenant", "PATCH", path, {key: body[key] for key in ("rules", "statefulEgress", "labels")})
+        client.request("tenant", "PATCH", path,
+                       {key: body[key] for key in ("description", "rules", "statefulEgress", "labels")})
     return nsg_id
 
 
