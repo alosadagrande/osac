@@ -63,6 +63,16 @@
         label: "{{ item.metadata.name }}"
       when: (item.metadata.labels | default({})).get('osac.openshift.io/securitygroup-uuid', '') in nico_bmaas_security_group_refs
 
+    - name: Read the referenced OSAC Subnet
+      kubernetes.core.k8s_info:
+        api_version: osac.openshift.io/v1alpha1
+        kind: Subnet
+        namespace: "{{ bare_metal_instance.metadata.namespace }}"
+        label_selectors:
+          - "osac.openshift.io/subnet-uuid={{ nico_bmaas_osac_subnet_id }}"
+      register: nico_bmaas_osac_subnet
+      when: nico_bmaas_resolve_osac_network | bool
+
     - name: Verify the SecurityGroups belong to the tenant and to the Subnet's VirtualNetwork
       ansible.builtin.assert:
         that:
@@ -76,16 +86,6 @@
       when:
         - nico_bmaas_resolve_osac_network | bool
         - nico_bmaas_security_group_refs | length > 0
-
-    - name: Read the referenced OSAC Subnet
-      kubernetes.core.k8s_info:
-        api_version: osac.openshift.io/v1alpha1
-        kind: Subnet
-        namespace: "{{ bare_metal_instance.metadata.namespace }}"
-        label_selectors:
-          - "osac.openshift.io/subnet-uuid={{ nico_bmaas_osac_subnet_id }}"
-      register: nico_bmaas_osac_subnet
-      when: nico_bmaas_resolve_osac_network | bool
 
     - name: Verify the OSAC Subnet owner and parent network
       ansible.builtin.assert:
