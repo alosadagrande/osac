@@ -4,6 +4,21 @@ global:
   networking:
     fabricManager: nico
     k8sManager: ""
+    networkClass:
+      defaults:
+        # The tenant "default" SecurityGroup. NICo enforces it on the DPU and
+        # cannot translate "egress all": it makes only egress TCP/UDP rules
+        # with ports stateful. Every ingress rule gets a reply rule.
+        ingressRules:
+          - {protocol: PROTOCOL_TCP, portFrom: 22, portTo: 22, ipv4Cidr: "0.0.0.0/0"}
+        egressRules:
+          - {protocol: PROTOCOL_TCP, portFrom: 80, portTo: 80, ipv4Cidr: "0.0.0.0/0"}
+          - {protocol: PROTOCOL_TCP, portFrom: 443, portTo: 443, ipv4Cidr: "0.0.0.0/0"}
+          - {protocol: PROTOCOL_UDP, portFrom: 53, portTo: 53, ipv4Cidr: "0.0.0.0/0"}
+          - {protocol: PROTOCOL_TCP, portFrom: 53, portTo: 53, ipv4Cidr: "0.0.0.0/0"}
+          - {protocol: PROTOCOL_UDP, portFrom: 123, portTo: 123, ipv4Cidr: "0.0.0.0/0"}
+          # Launchpad HTTP proxy (Squid) for package installs after provisioning.
+          - {protocol: PROTOCOL_TCP, portFrom: 3128, portTo: 3128, ipv4Cidr: "172.16.2.122/32"}
 operator:
   controllers:
     networking: true

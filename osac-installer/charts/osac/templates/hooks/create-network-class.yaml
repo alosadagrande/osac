@@ -9,13 +9,15 @@
 {{- $fabricManager := $networkClass.fabricManager | default "" -}}
 {{- $k8sManager := $networkClass.k8sManager | default "" -}}
 {{- $title := $networkClass.title -}}
-{{- $egressRules := list -}}
-{{- range $networkClass.defaults.egressRules }}
+{{- $rules := dict "ingress" list "egress" list -}}
+{{- range $direction := list "ingress" "egress" }}
+{{- range (index $networkClass.defaults (printf "%sRules" $direction)) | default list }}
 {{- $rule := dict "protocol" .protocol -}}
 {{- if .ipv4Cidr }}{{ $_ := set $rule "ipv4_cidr" .ipv4Cidr }}{{ end -}}
 {{- if .portFrom }}{{ $_ := set $rule "port_from" .portFrom }}{{ end -}}
 {{- if .portTo }}{{ $_ := set $rule "port_to" .portTo }}{{ end -}}
-{{- $egressRules = append $egressRules $rule -}}
+{{- $_ := set $rules $direction (append (index $rules $direction) $rule) -}}
+{{- end }}
 {{- end }}
 {{- $identity := $fabricManager | default $k8sManager -}}
 {{- $body := dict
@@ -24,7 +26,8 @@
         "virtual_network_ipv4_cidr" $networkClass.defaults.virtualNetworkIPv4CIDR
         "subnet_ipv4_cidr" $networkClass.defaults.subnetIPv4CIDR
         "enable_nat_gateway" $networkClass.defaults.enableNatGateway
-        "egress_rules" $egressRules
+        "ingress_rules" $rules.ingress
+        "egress_rules" $rules.egress
       ))
     -}}
 {{- if $networkClass.description }}{{ $_ := set $body "description" $networkClass.description }}{{ end -}}

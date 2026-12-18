@@ -389,10 +389,12 @@ facade vs low-level surface mismatches).
 {{- $fabricManager := $networkClass.fabricManager | default "" -}}
 {{- $k8sManager := $networkClass.k8sManager | default "" -}}
 {{- if $networkClass.enabled -}}
-  {{- range $networkClass.defaults.egressRules | default list }}
+  {{- range $direction := list "ingressRules" "egressRules" }}
+  {{- range (index $networkClass.defaults $direction) | default list }}
     {{- if and .portFrom .portTo (gt (int .portFrom) (int .portTo)) }}
-      {{- fail (printf "networkClass.defaults.egressRules: portFrom (%v) must be <= portTo (%v)" .portFrom .portTo) }}
+      {{- fail (printf "networkClass.defaults.%s: portFrom (%v) must be <= portTo (%v)" $direction .portFrom .portTo) }}
     {{- end }}
+  {{- end }}
   {{- end }}
 {{- end }}
 {{- $nm := .Values.operator.networkManagers | default dict -}}

@@ -2508,6 +2508,73 @@
               "description": "Auto-create a NATGateway for the tenant's default VirtualNetwork",
               "default": false
             },
+            "ingressRules": {
+              "type": "array",
+              "description": "Default ingress rules for the auto-created tenant SecurityGroup (applied whenever defaults are used, not only when enableNatGateway is true)",
+              "items": {
+                "type": "object",
+                "required": [
+                  "protocol"
+                ],
+                "properties": {
+                  "protocol": {
+                    "type": "string",
+                    "description": "Rule protocol",
+                    "enum": [
+                      "PROTOCOL_TCP",
+                      "PROTOCOL_UDP",
+                      "PROTOCOL_ICMP",
+                      "PROTOCOL_ALL"
+                    ]
+                  },
+                  "ipv4Cidr": {
+                    "type": "string",
+                    "description": "IPv4 CIDR for this rule (e.g. 0.0.0.0/0)",
+                    "pattern": "^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)/(3[0-2]|[12]?[0-9])$"
+                  },
+                  "portFrom": {
+                    "type": "integer",
+                    "description": "Starting port (tcp/udp only)",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "portTo": {
+                    "type": "integer",
+                    "description": "Ending port (tcp/udp only)",
+                    "minimum": 1,
+                    "maximum": 65535
+                  }
+                },
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "protocol": {
+                          "enum": [
+                            "PROTOCOL_ICMP",
+                            "PROTOCOL_ALL"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "protocol"
+                      ]
+                    },
+                    "then": {
+                      "properties": {
+                        "portFrom": {
+                          "not": {}
+                        },
+                        "portTo": {
+                          "not": {}
+                        }
+                      }
+                    }
+                  }
+                ],
+                "additionalProperties": false
+              }
+            },
             "egressRules": {
               "type": "array",
               "description": "Default egress rules for the auto-created tenant SecurityGroup (applied whenever defaults are used, not only when enableNatGateway is true)",
@@ -2949,6 +3016,72 @@
             "enableNatGateway": {
               "type": "boolean",
               "description": "Auto-create a NATGateway for the tenant's default VirtualNetwork."
+            },
+            "ingressRules": {
+              "type": "array",
+              "description": "Default ingress rules for the auto-created tenant SecurityGroup.",
+              "items": {
+                "type": "object",
+                "required": [
+                  "protocol"
+                ],
+                "properties": {
+                  "protocol": {
+                    "type": "string",
+                    "enum": [
+                      "PROTOCOL_TCP",
+                      "PROTOCOL_UDP",
+                      "PROTOCOL_ICMP",
+                      "PROTOCOL_ALL"
+                    ]
+                  },
+                  "ipv4Cidr": {
+                    "type": "string",
+                    "description": "IPv4 CIDR for this rule.",
+                    "pattern": "^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)/(3[0-2]|[12]?[0-9])$"
+                  },
+                  "portFrom": {
+                    "type": "integer",
+                    "description": "Starting port (TCP/UDP only).",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "portTo": {
+                    "type": "integer",
+                    "description": "Ending port (TCP/UDP only).",
+                    "minimum": 1,
+                    "maximum": 65535
+                  }
+                },
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "protocol": {
+                          "enum": [
+                            "PROTOCOL_ICMP",
+                            "PROTOCOL_ALL"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "protocol"
+                      ]
+                    },
+                    "then": {
+                      "properties": {
+                        "portFrom": {
+                          "not": {}
+                        },
+                        "portTo": {
+                          "not": {}
+                        }
+                      }
+                    }
+                  }
+                ],
+                "additionalProperties": false
+              }
             },
             "egressRules": {
               "type": "array",
