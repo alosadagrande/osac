@@ -17,6 +17,8 @@ global:
           - {protocol: PROTOCOL_UDP, portFrom: 53, portTo: 53, ipv4Cidr: "0.0.0.0/0"}
           - {protocol: PROTOCOL_TCP, portFrom: 53, portTo: 53, ipv4Cidr: "0.0.0.0/0"}
           - {protocol: PROTOCOL_UDP, portFrom: 123, portTo: 123, ipv4Cidr: "0.0.0.0/0"}
+          # ICMP is not stateful in NICo: NICo also allows inbound ICMP replies.
+          - {protocol: PROTOCOL_ICMP, ipv4Cidr: "0.0.0.0/0"}
           # Launchpad HTTP proxy (Squid) for package installs after provisioning.
           - {protocol: PROTOCOL_TCP, portFrom: 3128, portTo: 3128, ipv4Cidr: "172.16.2.122/32"}
 operator:
